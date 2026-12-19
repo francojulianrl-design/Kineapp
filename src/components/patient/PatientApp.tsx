@@ -1,12 +1,13 @@
 import { useState } from 'react';
-import { CalendarCheck2, LineChart, Stethoscope, User } from 'lucide-react';
+import { CalendarCheck2, Dumbbell, LineChart, Stethoscope, User } from 'lucide-react';
 import { useClinicalStore } from '../../context/ClinicalStoreContext';
 import { BrandLogo } from '../BrandLogo';
 import { PatientTodayView } from './PatientTodayView';
+import { PatientRoutineView } from './PatientRoutineView';
 import { PatientProgressView } from './PatientProgressView';
 import { PatientProfileView } from './PatientProfileView';
 
-type PatientTab = 'today' | 'progress' | 'profile';
+type PatientTab = 'today' | 'routine' | 'progress' | 'profile';
 
 export function PatientApp() {
   const {
@@ -21,11 +22,17 @@ export function PatientApp() {
 
   const [tab, setTab] = useState<PatientTab>('today');
 
+  const handleSelectTab = (nextTab: PatientTab) => {
+    setTab(nextTab);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  };
+
   const currentPatient =
     patients.find((p) => p.id === selectedPatientId) ?? patients[0] ?? null;
 
   const navTabs: Array<{ id: PatientTab; label: string; icon: typeof CalendarCheck2 }> = [
     { id: 'today', label: 'Hoy', icon: CalendarCheck2 },
+    { id: 'routine', label: 'Mi Rutina', icon: Dumbbell },
     { id: 'progress', label: 'Progreso', icon: LineChart },
     { id: 'profile', label: 'Mi Ficha', icon: User },
   ];
@@ -45,7 +52,8 @@ export function PatientApp() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setTab(item.id)}
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => handleSelectTab(item.id)}
                   className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                     active
                       ? 'border-[#0F766E] text-[#18181B] font-semibold'
@@ -127,6 +135,8 @@ export function PatientApp() {
           </div>
         ) : tab === 'today' ? (
           <PatientTodayView patient={currentPatient} />
+        ) : tab === 'routine' ? (
+          <PatientRoutineView patient={currentPatient} />
         ) : tab === 'progress' ? (
           <PatientProgressView patient={currentPatient} />
         ) : (
@@ -137,7 +147,7 @@ export function PatientApp() {
       {/* Mobile Fixed Thumb-Zone Bottom Tab Bar (64px height; 52+64=116px <= 14% of 844px viewport) */}
       <nav
         aria-label="Menú inferior paciente"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-3 items-center"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-4 items-center"
       >
         {navTabs.map((item) => {
           const Icon = item.icon;
@@ -146,13 +156,16 @@ export function PatientApp() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setTab(item.id)}
-              className={`h-full flex flex-col items-center justify-center gap-1 transition-colors ${
+              aria-current={active ? 'page' : undefined}
+              onClick={() => handleSelectTab(item.id)}
+              className={`h-full flex flex-col items-center justify-center gap-1 transition-colors px-1 ${
                 active ? 'text-[#0F766E]' : 'text-slate-500'
               }`}
             >
               <Icon className="w-5 h-5" />
-              <span className="text-[11px] font-medium tracking-tight">{item.label}</span>
+              <span className="text-[11px] font-medium tracking-tight whitespace-nowrap">
+                {item.label}
+              </span>
             </button>
           );
         })}

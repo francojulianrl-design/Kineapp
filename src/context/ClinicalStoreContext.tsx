@@ -21,6 +21,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
 import { createSeedDataset } from '../data/seedData';
+import { buildPatientDiagnosisSyncPatch, sanitizeAffectedAreas } from '../utils/clinicalMath';
 import type {
   AppRole,
   Appointment,
@@ -35,7 +36,7 @@ import type {
   WorkoutLog,
 } from '../types/clinical';
 
-const DEMO_STORAGE_KEY = 'franco_rlopez_kine_v13';
+const DEMO_STORAGE_KEY = 'franco_rlopez_kine_v16';
 
 function stripUndefinedEntries<T extends object>(obj: T | undefined): Record<string, unknown> | undefined {
   if (!obj) return undefined;
@@ -275,6 +276,7 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
             documentId: raw.documentId,
             birthDate: typeof raw.birthDate === 'string' ? raw.birthDate : '',
             age: Number(raw.age),
+            sex: raw.sex === 'Hombre' || raw.sex === 'Mujer' ? raw.sex : undefined,
             weightKg:
               typeof raw.weightKg === 'number' && Number.isFinite(raw.weightKg)
                 ? raw.weightKg
@@ -285,7 +287,18 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
                 : undefined,
             healthInsurance: (raw.healthInsurance as Patient['healthInsurance']) ?? 'Particular',
             phone: raw.phone,
+            medicalDiagnosis:
+              typeof raw.medicalDiagnosis === 'string' && raw.medicalDiagnosis.trim().length > 0
+                ? raw.medicalDiagnosis
+                : undefined,
             diagnosis: raw.diagnosis,
+            affectedArea:
+              typeof raw.affectedArea === 'string' && raw.affectedArea.trim().length > 0
+                ? raw.affectedArea
+                : undefined,
+            affectedAreas: Array.isArray(raw.affectedAreas)
+              ? sanitizeAffectedAreas(raw.affectedAreas)
+              : undefined,
             phase: raw.phase,
             status: raw.status,
             goals: raw.goals ?? '',
@@ -602,6 +615,18 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (firstPatient.medicalDiagnosis && firstPatient.medicalDiagnosis.trim().length > 0) {
+      seedPatientDoc.medicalDiagnosis = firstPatient.medicalDiagnosis.trim().slice(0, 300);
+    }
+    if (firstPatient.sex) {
+      seedPatientDoc.sex = firstPatient.sex;
+    }
+    if (firstPatient.affectedArea) {
+      seedPatientDoc.affectedArea = firstPatient.affectedArea;
+    }
+    if (Array.isArray(firstPatient.affectedAreas)) {
+      seedPatientDoc.affectedAreas = sanitizeAffectedAreas(firstPatient.affectedAreas);
+    }
     if (typeof firstPatient.weightKg === 'number' && Number.isFinite(firstPatient.weightKg)) {
       seedPatientDoc.weightKg = firstPatient.weightKg;
     }
@@ -770,7 +795,7 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
             age: Number(newPatient.age),
             healthInsurance: newPatient.healthInsurance,
             phone: (newPatient.phone ?? '').trim(),
-            diagnosis: newPatient.diagnosis.trim(),
+            diagnosis: newPatient.diagnosis.trim().slice(0, 800),
             phase: newPatient.phase,
             status: newPatient.status,
             goals: newPatient.goals.trim(),
@@ -780,6 +805,18 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
+          if (newPatient.medicalDiagnosis && newPatient.medicalDiagnosis.trim().length > 0) {
+            patientPayload.medicalDiagnosis = newPatient.medicalDiagnosis.trim().slice(0, 300);
+          }
+          if (newPatient.sex === 'Hombre' || newPatient.sex === 'Mujer') {
+            patientPayload.sex = newPatient.sex;
+          }
+          if (newPatient.affectedArea && newPatient.affectedArea.trim().length > 0) {
+            patientPayload.affectedArea = newPatient.affectedArea.trim().slice(0, 80);
+          }
+          if (Array.isArray(newPatient.affectedAreas)) {
+            patientPayload.affectedAreas = sanitizeAffectedAreas(newPatient.affectedAreas);
+          }
           if (typeof newPatient.weightKg === 'number' && Number.isFinite(newPatient.weightKg)) {
             patientPayload.weightKg = newPatient.weightKg;
           }
@@ -1121,16 +1158,28 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
 
           const bcWeight = data.bodyComposition?.weightKg;
           const bcHeight = data.bodyComposition?.heightCm;
-          if (
-            (typeof bcWeight === 'number' && Number.isFinite(bcWeight)) ||
-            (typeof bcHeight === 'number' && Number.isFinite(bcHeight))
-          ) {
+          const diagnosisSync = buildPatientDiagnosisSyncPatch({
+            anamnesis: data.anamnesis,
+            clinicalSummary: data.clinicalSummary,
+          });
+          const hasWeight = typeof bcWeight === 'number' && Number.isFinite(bcWeight);
+          const hasHeight = typeof bcHeight === 'number' && Number.isFinite(bcHeight);
+          const hasDiagnosisSync =
+            diagnosisSync.medicalDiagnosis !== undefined || diagnosisSync.diagnosis !== undefined;
+
+          if (hasWeight || hasHeight || hasDiagnosisSync) {
             const patientSyncPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
-            if (typeof bcWeight === 'number' && Number.isFinite(bcWeight)) {
+            if (hasWeight) {
               patientSyncPatch.weightKg = bcWeight;
             }
-            if (typeof bcHeight === 'number' && Number.isFinite(bcHeight)) {
+            if (hasHeight) {
               patientSyncPatch.heightCm = bcHeight;
+            }
+            if (diagnosisSync.medicalDiagnosis !== undefined) {
+              patientSyncPatch.medicalDiagnosis = diagnosisSync.medicalDiagnosis;
+            }
+            if (diagnosisSync.diagnosis !== undefined) {
+              patientSyncPatch.diagnosis = diagnosisSync.diagnosis;
             }
             await updateDoc(doc(db, 'patients', patientId), patientSyncPatch);
           }
@@ -1140,21 +1189,26 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       } else {
         const bcWeight = data.bodyComposition?.weightKg;
         const bcHeight = data.bodyComposition?.heightCm;
+        const diagnosisSync = buildPatientDiagnosisSyncPatch({
+          anamnesis: data.anamnesis,
+          clinicalSummary: data.clinicalSummary,
+        });
+        const hasWeight = typeof bcWeight === 'number' && Number.isFinite(bcWeight);
+        const hasHeight = typeof bcHeight === 'number' && Number.isFinite(bcHeight);
+        const hasDiagnosisSync =
+          diagnosisSync.medicalDiagnosis !== undefined || diagnosisSync.diagnosis !== undefined;
+
         setDemoData((prev) => ({
           ...prev,
           patients:
-            (typeof bcWeight === 'number' && Number.isFinite(bcWeight)) ||
-            (typeof bcHeight === 'number' && Number.isFinite(bcHeight))
+            hasWeight || hasHeight || hasDiagnosisSync
               ? prev.patients.map((p) =>
                   p.id === patientId
                     ? {
                         ...p,
-                        ...(typeof bcWeight === 'number' && Number.isFinite(bcWeight)
-                          ? { weightKg: bcWeight }
-                          : {}),
-                        ...(typeof bcHeight === 'number' && Number.isFinite(bcHeight)
-                          ? { heightCm: bcHeight }
-                          : {}),
+                        ...(hasWeight ? { weightKg: bcWeight } : {}),
+                        ...(hasHeight ? { heightCm: bcHeight } : {}),
+                        ...diagnosisSync,
                         updatedAt: nowIso,
                       }
                     : p,

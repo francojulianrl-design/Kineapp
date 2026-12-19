@@ -1,14 +1,23 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, Search, Smartphone, X } from 'lucide-react';
 import { useClinicalStore } from '../../context/ClinicalStoreContext';
-import type { HealthInsurance, PatientStatus, RehabPhase } from '../../types/clinical';
+import { InteractiveBodySilhouetteCard } from '../patient/BodySilhouetteCard';
+import type {
+  HealthInsurance,
+  PatientSex,
+  PatientStatus,
+  RehabPhase,
+  SelectableZoneId,
+} from '../../types/clinical';
 import {
   calculateAdherencePercent,
   calculateAgeFromBirthDate,
   calculateBmi,
   describeEvaSeverity,
   formatIsoDate,
+  formatTreatmentAreasSummary,
   generateAccessCode,
+  toggleTreatmentZone,
   validatePatientInput,
 } from '../../utils/clinicalMath';
 
@@ -42,12 +51,15 @@ export function PatientDatabase({
   const [fullName, setFullName] = useState('');
   const [documentId, setDocumentId] = useState('');
   const [birthDate, setBirthDate] = useState('');
+  const [sex, setSex] = useState<PatientSex>('Mujer');
   const [healthInsurance, setHealthInsurance] = useState<HealthInsurance>('Fonasa');
   const [weightKg, setWeightKg] = useState('');
   const [heightCm, setHeightCm] = useState('');
   const [patientEmail, setPatientEmail] = useState('');
   const [phone, setPhone] = useState('');
+  const [medicalDiagnosis, setMedicalDiagnosis] = useState('');
   const [diagnosis, setDiagnosis] = useState('');
+  const [selectedZones, setSelectedZones] = useState<SelectableZoneId[]>([]);
   const [phase, setPhase] = useState<RehabPhase>('Subaguda');
   const [status, setStatus] = useState<PatientStatus>('Activo');
   const [planTotalSessions, setPlanTotalSessions] = useState<number>(10);
@@ -75,6 +87,7 @@ export function PatientDatabase({
       const matchesSearch =
         q.length === 0 ||
         p.fullName.toLowerCase().includes(q) ||
+        (p.medicalDiagnosis ?? '').toLowerCase().includes(q) ||
         p.diagnosis.toLowerCase().includes(q) ||
         p.healthInsurance.toLowerCase().includes(q) ||
         p.documentId.toLowerCase().includes(q) ||
@@ -87,12 +100,15 @@ export function PatientDatabase({
     setFullName('');
     setDocumentId('');
     setBirthDate('');
+    setSex('Mujer');
     setHealthInsurance('Fonasa');
     setWeightKg('');
     setHeightCm('');
     setPatientEmail('');
     setPhone('');
+    setMedicalDiagnosis('');
     setDiagnosis('');
+    setSelectedZones([]);
     setPhase('Subaguda');
     setStatus('Activo');
     setPlanTotalSessions(10);
@@ -114,6 +130,7 @@ export function PatientDatabase({
         weightKg: parsedWeightKg,
         heightCm: parsedHeightCm,
         patientEmail,
+        medicalDiagnosis,
         diagnosis,
         goals,
         accessCode: generatedCode,
@@ -136,6 +153,7 @@ export function PatientDatabase({
         documentId: documentId.trim(),
         birthDate: birthDate.trim(),
         age: numericAge,
+        sex,
         ...(parsedWeightKg !== undefined && Number.isFinite(parsedWeightKg)
           ? { weightKg: parsedWeightKg }
           : {}),
@@ -145,7 +163,14 @@ export function PatientDatabase({
         healthInsurance,
         patientEmail: patientEmail.trim().toLowerCase(),
         phone: phone.trim(),
+        ...(medicalDiagnosis.trim() ? { medicalDiagnosis: medicalDiagnosis.trim() } : {}),
         diagnosis: diagnosis.trim(),
+        ...(selectedZones.length > 0
+          ? {
+              affectedAreas: selectedZones,
+              affectedArea: formatTreatmentAreasSummary(selectedZones),
+            }
+          : {}),
         phase,
         status,
         planTotalSessions,
@@ -348,14 +373,14 @@ export function PatientDatabase({
           aria-labelledby="modal-new-patient-title"
           className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
         >
-          <div className="bg-white rounded-2xl border border-slate-200 max-w-xl w-full p-6 my-8">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-4xl w-full p-5 sm:p-6 my-6 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200">
               <div>
                 <h2 id="modal-new-patient-title" className="font-display text-lg font-bold text-[#18181B]">
                   Registrar nuevo paciente
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Se generará un código único para vincular su app de ejercicios y progreso.
+                  Completa la ficha y selecciona una o varias zonas en la silueta para su app conectada.
                 </p>
               </div>
               <button
@@ -371,265 +396,300 @@ export function PatientDatabase({
               </button>
             </div>
 
-            <form onSubmit={handleCreateSubmit} className="mt-5 space-y-4" noValidate>
+            <form onSubmit={handleCreateSubmit} className="mt-5 space-y-5" noValidate>
               {formError && (
                 <div role="alert" className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-[#B91C1C]">
                   {formError}
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="np-name" className="block text-xs font-medium text-slate-700 mb-1">
-                    Nombre completo *
-                  </label>
-                  <input
-                    id="np-name"
-                    type="text"
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Ej. Lucía Herrera Díaz"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="np-doc" className="block text-xs font-medium text-slate-700 mb-1">
-                    RUT *
-                  </label>
-                  <input
-                    id="np-doc"
-                    type="text"
-                    required
-                    value={documentId}
-                    onChange={(e) => setDocumentId(e.target.value)}
-                    placeholder="Ej. 19.240.511-3"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label htmlFor="np-birthdate" className="block text-xs font-medium text-slate-700 mb-1">
-                    Fecha de nacimiento *
-                  </label>
-                  <input
-                    id="np-birthdate"
-                    type="date"
-                    max={todayIso}
-                    required
-                    value={birthDate}
-                    onChange={(e) => setBirthDate(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
-                  />
-                </div>
-                <div>
-                  <span className="block text-xs font-medium text-slate-700 mb-1">
-                    Edad automática
-                  </span>
-                  <div
-                    data-testid="computed-patient-age"
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 text-[#18181B] font-mono tabular-nums"
-                  >
-                    {computedFormAge !== null ? `${computedFormAge} años` : '—'}
+              <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_248px] gap-5 items-start">
+                {/* Left Column: Clinical & Demographic Form Fields */}
+                <div className="space-y-4 min-w-0">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label htmlFor="np-name" className="block text-xs font-medium text-slate-700 mb-1">
+                        Nombre completo *
+                      </label>
+                      <input
+                        id="np-name"
+                        type="text"
+                        required
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder="Ej. Lucía Herrera Díaz"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="np-doc" className="block text-xs font-medium text-slate-700 mb-1">
+                        RUT *
+                      </label>
+                      <input
+                        id="np-doc"
+                        type="text"
+                        required
+                        value={documentId}
+                        onChange={(e) => setDocumentId(e.target.value)}
+                        placeholder="Ej. 19.240.511-3"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                      />
+                    </div>
                   </div>
-                </div>
-                <div>
-                  <label htmlFor="np-insurance" className="block text-xs font-medium text-slate-700 mb-1">
-                    Previsión *
-                  </label>
-                  <select
-                    id="np-insurance"
-                    value={healthInsurance}
-                    onChange={(e) => setHealthInsurance(e.target.value as HealthInsurance)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
-                  >
-                    <option value="Fonasa">Fonasa</option>
-                    <option value="Isapre">Isapre</option>
-                    <option value="Particular">Particular</option>
-                  </select>
-                </div>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label htmlFor="np-weight" className="block text-xs font-medium text-slate-700 mb-1">
-                    Peso (kg)
-                  </label>
-                  <input
-                    id="np-weight"
-                    type="number"
-                    min={1}
-                    max={350}
-                    step="0.1"
-                    value={weightKg}
-                    onChange={(e) => setWeightKg(e.target.value)}
-                    placeholder="Ej. 68"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="np-height" className="block text-xs font-medium text-slate-700 mb-1">
-                    Estatura (cm)
-                  </label>
-                  <input
-                    id="np-height"
-                    type="number"
-                    min={30}
-                    max={250}
-                    step="1"
-                    value={heightCm}
-                    onChange={(e) => setHeightCm(e.target.value)}
-                    placeholder="Ej. 170"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
-                  />
-                </div>
-                <div>
-                  <span className="block text-xs font-medium text-slate-700 mb-1">
-                    IMC automático
-                  </span>
-                  <div
-                    data-testid="computed-patient-bmi"
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 font-mono tabular-nums"
-                  >
-                    {computedFormBmi ? (
-                      <span className={`font-semibold ${computedFormBmi.colorClass}`}>
-                        {computedFormBmi.value.toFixed(1)} · {computedFormBmi.category}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label htmlFor="np-birthdate" className="block text-xs font-medium text-slate-700 mb-1">
+                        Fecha de nacimiento *
+                      </label>
+                      <input
+                        id="np-birthdate"
+                        type="date"
+                        max={todayIso}
+                        required
+                        value={birthDate}
+                        onChange={(e) => setBirthDate(e.target.value)}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                      />
+                    </div>
+                    <div>
+                      <span className="block text-xs font-medium text-slate-700 mb-1">
+                        Edad
                       </span>
-                    ) : (
-                      <span className="text-slate-400">—</span>
-                    )}
+                      <div
+                        data-testid="computed-patient-age"
+                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 text-[#18181B] font-mono tabular-nums"
+                      >
+                        {computedFormAge !== null ? `${computedFormAge} años` : '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <label htmlFor="np-insurance" className="block text-xs font-medium text-slate-700 mb-1">
+                        Previsión *
+                      </label>
+                      <select
+                        id="np-insurance"
+                        value={healthInsurance}
+                        onChange={(e) => setHealthInsurance(e.target.value as HealthInsurance)}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                      >
+                        <option value="Fonasa">Fonasa</option>
+                        <option value="Isapre">Isapre</option>
+                        <option value="Particular">Particular</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label htmlFor="np-weight" className="block text-xs font-medium text-slate-700 mb-1">
+                        Peso (kg)
+                      </label>
+                      <input
+                        id="np-weight"
+                        type="number"
+                        min={1}
+                        max={350}
+                        step="0.1"
+                        value={weightKg}
+                        onChange={(e) => setWeightKg(e.target.value)}
+                        placeholder="Ej. 68"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="np-height" className="block text-xs font-medium text-slate-700 mb-1">
+                        Estatura (cm)
+                      </label>
+                      <input
+                        id="np-height"
+                        type="number"
+                        min={30}
+                        max={250}
+                        step="1"
+                        value={heightCm}
+                        onChange={(e) => setHeightCm(e.target.value)}
+                        placeholder="Ej. 170"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                      />
+                    </div>
+                    <div>
+                      <span className="block text-xs font-medium text-slate-700 mb-1">
+                        IMC automático
+                      </span>
+                      <div
+                        data-testid="computed-patient-bmi"
+                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 font-mono tabular-nums"
+                      >
+                        {computedFormBmi ? (
+                          <span className={`font-semibold ${computedFormBmi.colorClass}`}>
+                            {computedFormBmi.value.toFixed(1)} · {computedFormBmi.category}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label htmlFor="np-email" className="block text-xs font-medium text-slate-700 mb-1">
+                        Correo del paciente (para vincular cuenta)
+                      </label>
+                      <input
+                        id="np-email"
+                        type="email"
+                        value={patientEmail}
+                        onChange={(e) => setPatientEmail(e.target.value)}
+                        placeholder="paciente@correo.com"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="np-phone" className="block text-xs font-medium text-slate-700 mb-1">
+                        Teléfono
+                      </label>
+                      <input
+                        id="np-phone"
+                        type="tel"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        placeholder="+56 9 8000 0000"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-4">
+                    <div>
+                      <label htmlFor="np-medical-diagnosis" className="block text-xs font-medium text-slate-700 mb-1">
+                        Diagnóstico médico
+                      </label>
+                      <input
+                        id="np-medical-diagnosis"
+                        type="text"
+                        value={medicalDiagnosis}
+                        onChange={(e) => setMedicalDiagnosis(e.target.value)}
+                        placeholder="Ej. Rotura de LCA rodilla derecha / Lumbalgia mecánica"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="np-diagnosis" className="block text-xs font-medium text-slate-700 mb-1">
+                        Diagnóstico kinésico y pronóstico *
+                      </label>
+                      <textarea
+                        id="np-diagnosis"
+                        rows={2}
+                        required
+                        value={diagnosis}
+                        onChange={(e) => setDiagnosis(e.target.value)}
+                        placeholder="Ej. Déficit de flexión activa y control motor; pronóstico favorable en 6 semanas."
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label htmlFor="np-phase" className="block text-xs font-medium text-slate-700 mb-1">
+                        Fase de rehabilitación
+                      </label>
+                      <select
+                        id="np-phase"
+                        value={phase}
+                        onChange={(e) => setPhase(e.target.value as RehabPhase)}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                      >
+                        <option value="Aguda">Aguda</option>
+                        <option value="Subaguda">Subaguda</option>
+                        <option value="Readaptación">Readaptación</option>
+                        <option value="Alta">Alta</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="np-status" className="block text-xs font-medium text-slate-700 mb-1">
+                        Estado clínico
+                      </label>
+                      <select
+                        id="np-status"
+                        value={status}
+                        onChange={(e) => setStatus(e.target.value as PatientStatus)}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                      >
+                        <option value="Activo">Activo</option>
+                        <option value="Seguimiento">Seguimiento</option>
+                        <option value="Alta">Alta</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label htmlFor="np-plan-sessions" className="block text-xs font-medium text-slate-700 mb-1">
+                        Orden / Plan de sesiones
+                      </label>
+                      <select
+                        id="np-plan-sessions"
+                        value={planTotalSessions}
+                        onChange={(e) => setPlanTotalSessions(Number(e.target.value))}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                      >
+                        <option value={5}>5 sesiones</option>
+                        <option value={10}>10 sesiones (estándar)</option>
+                        <option value={15}>15 sesiones</option>
+                        <option value={20}>20 sesiones</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="np-weekly-target" className="block text-xs font-medium text-slate-700 mb-1">
+                        Frecuencia semanal objetivo
+                      </label>
+                      <select
+                        id="np-weekly-target"
+                        value={weeklyTargetSessions}
+                        onChange={(e) => setWeeklyTargetSessions(Number(e.target.value))}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                      >
+                        {[1, 2, 3, 4, 5, 6, 7].map((n) => (
+                          <option key={n} value={n}>
+                            {n} {n === 1 ? 'sesión' : 'sesiones'} / semana
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="np-goals" className="block text-xs font-medium text-slate-700 mb-1">
+                      Objetivos del tratamiento
+                    </label>
+                    <textarea
+                      id="np-goals"
+                      rows={2}
+                      value={goals}
+                      onChange={(e) => setGoals(e.target.value)}
+                      placeholder="Ej. Recuperar movilidad completa sin dolor y volver a entrenar 3 veces por semana."
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                    />
                   </div>
                 </div>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="np-email" className="block text-xs font-medium text-slate-700 mb-1">
-                    Correo del paciente (para vincular cuenta)
-                  </label>
-                  <input
-                    id="np-email"
-                    type="email"
-                    value={patientEmail}
-                    onChange={(e) => setPatientEmail(e.target.value)}
-                    placeholder="paciente@correo.com"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                {/* Right Column: Interactive Multi-Zone Body Silhouette & Sex Selector */}
+                <div className="w-full lg:w-[248px]">
+                  <InteractiveBodySilhouetteCard
+                    title="Silueta y zonas"
+                    sex={sex}
+                    activeZones={selectedZones}
+                    onChangeSex={setSex}
+                    onToggleZone={(zoneId) =>
+                      setSelectedZones((prev) => toggleTreatmentZone(prev, zoneId))
+                    }
+                    onClearZones={() => setSelectedZones([])}
                   />
                 </div>
-                <div>
-                  <label htmlFor="np-phone" className="block text-xs font-medium text-slate-700 mb-1">
-                    Teléfono
-                  </label>
-                  <input
-                    id="np-phone"
-                    type="tel"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+56 9 8000 0000"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="np-diagnosis" className="block text-xs font-medium text-slate-700 mb-1">
-                  Diagnóstico kinésico *
-                </label>
-                <input
-                  id="np-diagnosis"
-                  type="text"
-                  required
-                  value={diagnosis}
-                  onChange={(e) => setDiagnosis(e.target.value)}
-                  placeholder="Ej. Esguince de ligamento colateral medial grado II"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="np-phase" className="block text-xs font-medium text-slate-700 mb-1">
-                    Fase de rehabilitación
-                  </label>
-                  <select
-                    id="np-phase"
-                    value={phase}
-                    onChange={(e) => setPhase(e.target.value as RehabPhase)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
-                  >
-                    <option value="Aguda">Aguda</option>
-                    <option value="Subaguda">Subaguda</option>
-                    <option value="Readaptación">Readaptación</option>
-                    <option value="Alta">Alta</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="np-status" className="block text-xs font-medium text-slate-700 mb-1">
-                    Estado clínico
-                  </label>
-                  <select
-                    id="np-status"
-                    value={status}
-                    onChange={(e) => setStatus(e.target.value as PatientStatus)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
-                  >
-                    <option value="Activo">Activo</option>
-                    <option value="Seguimiento">Seguimiento</option>
-                    <option value="Alta">Alta</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="np-plan-sessions" className="block text-xs font-medium text-slate-700 mb-1">
-                    Orden / Plan de sesiones
-                  </label>
-                  <select
-                    id="np-plan-sessions"
-                    value={planTotalSessions}
-                    onChange={(e) => setPlanTotalSessions(Number(e.target.value))}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
-                  >
-                    <option value={5}>5 sesiones</option>
-                    <option value={10}>10 sesiones (estándar)</option>
-                    <option value={15}>15 sesiones</option>
-                    <option value={20}>20 sesiones</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="np-weekly-target" className="block text-xs font-medium text-slate-700 mb-1">
-                    Frecuencia semanal objetivo
-                  </label>
-                  <select
-                    id="np-weekly-target"
-                    value={weeklyTargetSessions}
-                    onChange={(e) => setWeeklyTargetSessions(Number(e.target.value))}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
-                  >
-                    {[1, 2, 3, 4, 5, 6, 7].map((n) => (
-                      <option key={n} value={n}>
-                        {n} {n === 1 ? 'sesión' : 'sesiones'} / semana
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="np-goals" className="block text-xs font-medium text-slate-700 mb-1">
-                  Objetivos del tratamiento (visible para el paciente)
-                </label>
-                <textarea
-                  id="np-goals"
-                  rows={2}
-                  value={goals}
-                  onChange={(e) => setGoals(e.target.value)}
-                  placeholder="Ej. Recuperar movilidad completa sin dolor y volver a entrenar 3 veces por semana."
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
-                />
               </div>
 
               <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-200">

@@ -35,6 +35,7 @@ import {
   describeVisceralFatLevel,
   formatIsoDate,
   formatShortDateEs,
+  resolveSyncedPatientDiagnoses,
   validateEvaluationInput,
 } from '../../utils/clinicalMath';
 
@@ -164,12 +165,17 @@ export function PatientEvaluationTab({
   const [evalError, setEvalError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
+  const syncedDiagnoses = useMemo(
+    () => resolveSyncedPatientDiagnoses(patient, evaluations),
+    [patient, evaluations],
+  );
+
   // Header metadata
   const [evalDate, setEvalDate] = useState(todayIso);
   const [evalType, setEvalType] = useState<EvaluationType>(evaluations.length === 0 ? 'Inicial' : 'Reevaluación');
 
   // 1. Anamnesis
-  const [medicalDiagnosis, setMedicalDiagnosis] = useState(patient.diagnosis);
+  const [medicalDiagnosis, setMedicalDiagnosis] = useState(syncedDiagnoses.medicalDiagnosis);
   const [chiefComplaint, setChiefComplaint] = useState('');
   const [presentIllness, setPresentIllness] = useState('');
   const [morbidHistory, setMorbidHistory] = useState('');
@@ -213,7 +219,9 @@ export function PatientEvaluationTab({
   const [functionalTestName, setFunctionalTestName] = useState('Evaluación funcional (TUG / Sit-to-Stand)');
   const [functionalScore, setFunctionalScore] = useState('75');
   const [functionalNotes, setFunctionalNotes] = useState('');
-  const [clinicalSummary, setClinicalSummary] = useState('');
+  const [clinicalSummary, setClinicalSummary] = useState(
+    syncedDiagnoses.kinesicDiagnosisAndPrognosis,
+  );
 
   // 5. Composición Corporal (Báscula Xiaomi)
   const [bcWeightKg, setBcWeightKg] = useState(
@@ -254,27 +262,36 @@ export function PatientEvaluationTab({
     return Array.from(map.entries());
   }, []);
 
-  // Reset form defaults when switching to a different patient
+  // Reset form defaults when switching to a different patient or syncing patient diagnoses
   useEffect(() => {
     setShowForm(evaluations.length === 0);
     setActiveSection(1);
     setEvalError(null);
     setEvalDate(todayIso);
     setEvalType(evaluations.length === 0 ? 'Inicial' : 'Reevaluación');
-    setMedicalDiagnosis(patient.diagnosis);
+    setMedicalDiagnosis(syncedDiagnoses.medicalDiagnosis);
+    setClinicalSummary(syncedDiagnoses.kinesicDiagnosisAndPrognosis);
     setBcWeightKg(patient.weightKg !== undefined ? String(patient.weightKg) : '');
     setBcHeightCm(patient.heightCm !== undefined ? String(patient.heightCm) : '');
     setExpandedEvalId(
       [...evaluations].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))[0]?.id ??
         null,
     );
-  }, [patient.id, patient.diagnosis, patient.weightKg, patient.heightCm, todayIso, evaluations.length]);
+  }, [
+    patient.id,
+    syncedDiagnoses.medicalDiagnosis,
+    syncedDiagnoses.kinesicDiagnosisAndPrognosis,
+    patient.weightKg,
+    patient.heightCm,
+    todayIso,
+    evaluations.length,
+  ]);
 
   const resetFormFields = () => {
     setActiveSection(1);
     setEvalDate(todayIso);
     setEvalType(evaluations.length === 0 ? 'Inicial' : 'Reevaluación');
-    setMedicalDiagnosis(patient.diagnosis);
+    setMedicalDiagnosis(syncedDiagnoses.medicalDiagnosis);
     setChiefComplaint('');
     setPresentIllness('');
     setMorbidHistory('');
@@ -315,7 +332,7 @@ export function PatientEvaluationTab({
     setFunctionalTestName('Evaluación funcional (TUG / Sit-to-Stand)');
     setFunctionalScore('75');
     setFunctionalNotes('');
-    setClinicalSummary('');
+    setClinicalSummary(syncedDiagnoses.kinesicDiagnosisAndPrognosis);
 
     setBcWeightKg(patient.weightKg !== undefined ? String(patient.weightKg) : '');
     setBcHeightCm(patient.heightCm !== undefined ? String(patient.heightCm) : '');
@@ -579,7 +596,8 @@ export function PatientEvaluationTab({
           onClick={() => {
             if (!showForm) {
               setEvalType(evaluations.length === 0 ? 'Inicial' : 'Reevaluación');
-              setMedicalDiagnosis(patient.diagnosis);
+              setMedicalDiagnosis(syncedDiagnoses.medicalDiagnosis);
+              setClinicalSummary(syncedDiagnoses.kinesicDiagnosisAndPrognosis);
               setBcWeightKg(patient.weightKg !== undefined ? String(patient.weightKg) : '');
               setBcHeightCm(patient.heightCm !== undefined ? String(patient.heightCm) : '');
               setActiveSection(1);
@@ -1601,14 +1619,14 @@ export function PatientEvaluationTab({
 
                   <div>
                     <label htmlFor="ev-summary" className="block text-xs font-medium text-slate-700 mb-1">
-                      Diagnóstico kinésico y conclusión clínica *
+                      Diagnóstico kinésico y pronóstico *
                     </label>
                     <textarea
                       id="ev-summary"
                       rows={2}
                       value={clinicalSummary}
                       onChange={(e) => setClinicalSummary(e.target.value)}
-                      placeholder="Síntesis de hallazgos, hipótesis clínica y prioridades terapéuticas iniciales."
+                      placeholder="Diagnóstico kinésico funcional, hipótesis clínica y pronóstico de recuperación (sincronizado con la ficha del paciente)."
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                     />
                   </div>
@@ -2088,7 +2106,12 @@ export function PatientEvaluationTab({
                     </div>
                   </div>
 
-                  <p className="text-sm text-slate-700 leading-relaxed mt-3">{ev.clinicalSummary}</p>
+                  <div className="mt-3 space-y-1">
+                    <p className="text-[11px] font-medium text-slate-500">
+                      Diagnóstico kinésico y pronóstico
+                    </p>
+                    <p className="text-sm text-slate-700 leading-relaxed">{ev.clinicalSummary}</p>
+                  </div>
                 </div>
 
                 {/* Expanded 4-Section Clinical Report */}

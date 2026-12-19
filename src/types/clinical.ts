@@ -8,6 +8,31 @@ export type AppRole = 'kinesiologist' | 'patient';
 export type DataMode = 'gateway' | 'demo' | 'cloud';
 
 export type HealthInsurance = 'Fonasa' | 'Isapre' | 'Particular';
+export type PatientSex = 'Hombre' | 'Mujer';
+
+export type SelectableZoneId =
+  | 'cervical'
+  | 'hombro-der'
+  | 'hombro-izq'
+  | 'espalda-alta'
+  | 'lumbar'
+  | 'codo-der'
+  | 'codo-izq'
+  | 'muneca-der'
+  | 'muneca-izq'
+  | 'cadera-der'
+  | 'cadera-izq'
+  | 'rodilla-der'
+  | 'rodilla-izq'
+  | 'tobillo-der'
+  | 'tobillo-izq';
+
+export type AnatomicalZoneId =
+  | SelectableZoneId
+  | 'hombro-bilateral'
+  | 'cadera-bilateral'
+  | 'rodilla-bilateral'
+  | 'tobillo-bilateral';
 
 export interface Patient {
   id: string;
@@ -19,11 +44,15 @@ export interface Patient {
   documentId: string;
   birthDate: string; // YYYY-MM-DD
   age: number;
+  sex?: PatientSex;
   healthInsurance: HealthInsurance;
   phone?: string;
   weightKg?: number;
   heightCm?: number;
+  medicalDiagnosis?: string;
   diagnosis: string;
+  affectedArea?: string;
+  affectedAreas?: SelectableZoneId[];
   phase: RehabPhase;
   status: PatientStatus;
   goals: string;

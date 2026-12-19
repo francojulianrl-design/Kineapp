@@ -22,12 +22,15 @@ import { useClinicalStore } from '../../context/ClinicalStoreContext';
 import { PatientEvaluationTab } from './PatientEvaluationTab';
 import { PatientExercisesTab } from './PatientExercisesTab';
 import { PatientSessionsTab } from './PatientSessionsTab';
+import { InteractiveBodySilhouetteCard } from '../patient/BodySilhouetteCard';
 import type {
   DayShort,
   ExerciseLocation,
   Patient,
+  PatientSex,
   PatientStatus,
   RehabPhase,
+  SelectableZoneId,
 } from '../../types/clinical';
 import {
   VALID_DAYS,
@@ -39,6 +42,11 @@ import {
   formatBirthDateDisplayEs,
   formatIsoDate,
   formatShortDateEs,
+  formatTreatmentAreasSummary,
+  inferPatientSex,
+  resolvePatientTreatmentZones,
+  resolveSyncedPatientDiagnoses,
+  toggleTreatmentZone,
   validateReminderInput,
 } from '../../utils/clinicalMath';
 
@@ -137,6 +145,36 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
     const h = heightInput.trim() === '' ? undefined : Number(heightInput);
     return calculateBmi(w, h);
   }, [weightInput, heightInput]);
+
+  const latestEvaluation = useMemo(() => {
+    if (evaluations.length === 0) return null;
+    return [...evaluations].sort((a, b) => b.date.localeCompare(a.date))[0];
+  }, [evaluations]);
+
+  const patientSex = useMemo(() => inferPatientSex(patient), [patient]);
+  const treatmentZones = useMemo(
+    () => resolvePatientTreatmentZones(patient, latestEvaluation?.romJointLabel),
+    [patient, latestEvaluation?.romJointLabel],
+  );
+  const syncedDiagnoses = useMemo(
+    () => resolveSyncedPatientDiagnoses(patient, evaluations),
+    [patient, evaluations],
+  );
+
+  const handleToggleTreatmentZone = (zoneId: SelectableZoneId) => {
+    const nextZones = toggleTreatmentZone(treatmentZones.zoneIds, zoneId);
+    void updatePatient(patient.id, {
+      affectedAreas: nextZones,
+      affectedArea: formatTreatmentAreasSummary(nextZones),
+    });
+  };
+
+  const handleClearTreatmentZones = () => {
+    void updatePatient(patient.id, {
+      affectedAreas: [],
+      affectedArea: '',
+    });
+  };
 
   const openBodyMetricsEditor = () => {
     setWeightInput(patient.weightKg !== undefined ? String(patient.weightKg) : '');
@@ -242,65 +280,80 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
           </button>
         </div>
 
-        {/* Patient Identity & Read-Only Demographics */}
-        <div className="p-6 space-y-6">
-          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-5">
-            <div className="flex items-start gap-4 min-w-0">
-              <div
-                aria-hidden="true"
-                className="w-12 h-12 rounded-xl bg-slate-100 border border-slate-200/80 text-[#18181B] font-display text-base font-bold flex items-center justify-center shrink-0"
-              >
-                {patientInitials}
-              </div>
-              <div className="min-w-0 space-y-1">
-                <h1 className="font-display text-2xl font-bold tracking-tight text-[#18181B] leading-tight">
-                  {patient.fullName}
-                </h1>
-                <p className="text-sm text-slate-600 leading-snug">
-                  {patient.diagnosis}
-                </p>
+        {/* Patient Identity, Demographics & Interactive Anatomical Silhouette */}
+        <div className="p-5 sm:p-6 space-y-5">
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_248px] gap-6 items-start">
+            <div className="space-y-5 min-w-0">
+              <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+                <div className="flex items-start gap-3.5 min-w-[220px] flex-1">
+                  <div
+                    aria-hidden="true"
+                    className="w-12 h-12 rounded-xl bg-slate-100 border border-slate-200/80 text-[#18181B] font-display text-base font-bold flex items-center justify-center shrink-0"
+                  >
+                    {patientInitials}
+                  </div>
+                  <div className="min-w-0 space-y-1.5">
+                    <h1 className="font-display text-2xl font-bold tracking-tight text-[#18181B] leading-tight">
+                      {patient.fullName}
+                    </h1>
+                    {syncedDiagnoses.medicalDiagnosis && (
+                      <p
+                        data-testid="dossier-medical-diagnosis"
+                        className="text-xs text-slate-500 leading-snug"
+                      >
+                        <span className="font-semibold text-slate-600">Dx médico:</span>{' '}
+                        {syncedDiagnoses.medicalDiagnosis}
+                      </p>
+                    )}
+                    <p
+                      data-testid="dossier-kinesic-diagnosis"
+                      className="text-sm text-slate-700 leading-snug"
+                    >
+                      <span className="text-xs font-semibold text-[#0F766E]">Dx kinésico:</span>{' '}
+                      {syncedDiagnoses.kinesicDiagnosisAndPrognosis}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="dossier-phase" className="text-xs font-medium text-slate-500">
+                    Fase
+                  </label>
+                  <select
+                    id="dossier-phase"
+                    value={patient.phase}
+                    onChange={(e) => void updatePatient(patient.id, { phase: e.target.value as RehabPhase })}
+                    className="px-2.5 py-1.5 text-xs font-medium border border-slate-200 rounded-lg bg-slate-50 text-[#18181B] hover:border-slate-300 transition-colors"
+                  >
+                    <option value="Aguda">Aguda</option>
+                    <option value="Subaguda">Subaguda</option>
+                    <option value="Readaptación">Readaptación</option>
+                    <option value="Alta">Alta</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="dossier-status" className="text-xs font-medium text-slate-500">
+                    Estado
+                  </label>
+                  <select
+                    id="dossier-status"
+                    value={patient.status}
+                    onChange={(e) => void updatePatient(patient.id, { status: e.target.value as PatientStatus })}
+                    className="px-2.5 py-1.5 text-xs font-medium border border-slate-200 rounded-lg bg-slate-50 text-[#18181B] hover:border-slate-300 transition-colors"
+                  >
+                    <option value="Activo">Activo</option>
+                    <option value="Seguimiento">Seguimiento</option>
+                    <option value="Alta">Alta</option>
+                  </select>
+                </div>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 shrink-0">
-              <div className="flex items-center gap-2">
-                <label htmlFor="dossier-phase" className="text-xs font-medium text-slate-500">
-                  Fase
-                </label>
-                <select
-                  id="dossier-phase"
-                  value={patient.phase}
-                  onChange={(e) => void updatePatient(patient.id, { phase: e.target.value as RehabPhase })}
-                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg bg-slate-50 text-[#18181B] hover:border-slate-300 transition-colors"
-                >
-                  <option value="Aguda">Aguda</option>
-                  <option value="Subaguda">Subaguda</option>
-                  <option value="Readaptación">Readaptación</option>
-                  <option value="Alta">Alta</option>
-                </select>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <label htmlFor="dossier-status" className="text-xs font-medium text-slate-500">
-                  Estado
-                </label>
-                <select
-                  id="dossier-status"
-                  value={patient.status}
-                  onChange={(e) => void updatePatient(patient.id, { status: e.target.value as PatientStatus })}
-                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg bg-slate-50 text-[#18181B] hover:border-slate-300 transition-colors"
-                >
-                  <option value="Activo">Activo</option>
-                  <option value="Seguimiento">Seguimiento</option>
-                  <option value="Alta">Alta</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* Structured Clinical Metadata (4x2 balanced grid with read-only Previsión & auto BMI) */}
-          <div className="pt-5 border-t border-slate-100 space-y-4">
-            <dl className="grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-4">
+            {/* Structured Clinical Metadata (4x2 balanced grid with read-only Previsión & auto BMI) */}
+            <div className="pt-5 border-t border-slate-100 space-y-4">
+            <dl className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4 gap-x-5 gap-y-4">
               <div>
                 <dt className="text-xs text-slate-500">RUT</dt>
                 <dd className="text-sm font-mono tabular-nums font-medium text-[#18181B] mt-0.5">
@@ -472,10 +525,24 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
             )}
           </div>
 
-          {/* Clinical Session Metrics Strip (Chilean 10-session cycle + weekly target) */}
+            </div>
+
+            {/* Right Column: Compact Interactive Body Silhouette Synced with Patient App */}
+            <div className="w-full lg:w-[248px]">
+              <InteractiveBodySilhouetteCard
+                sex={patientSex}
+                activeZones={treatmentZones.zoneIds}
+                onChangeSex={(nextSex: PatientSex) => void updatePatient(patient.id, { sex: nextSex })}
+                onToggleZone={handleToggleTreatmentZone}
+                onClearZones={handleClearTreatmentZones}
+              />
+            </div>
+          </div>
+
+          {/* Clinical Session Metrics Strip (Full-Width) */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 sm:gap-0 pt-5 border-t border-slate-100 sm:divide-x sm:divide-slate-100">
             <div className="sm:pr-6">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-medium text-slate-500">Sesiones completadas</p>
                 <label className="inline-flex items-center gap-1 text-[11px] text-slate-400">
                   <span className="sr-only">Total de sesiones del plan</span>
@@ -527,7 +594,7 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
             </div>
 
             <div className="sm:pl-6">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-medium text-slate-500">Sesiones semanales</p>
                 <label className="inline-flex items-center gap-1 text-[11px] text-slate-400">
                   <span className="sr-only">Meta semanal de sesiones</span>

@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addDaysIso,
+  buildExercisesByDateMap,
   buildMonthlyCalendarGrid,
+  buildPatientDiagnosisSyncPatch,
+  buildPatientWeeklyPlan,
   calculateAdherencePercent,
   calculateAgeFromBirthDate,
   calculateBmi,
@@ -13,13 +16,22 @@ import {
   calculateStreakDays,
   calculateWeeklyActivity,
   describeBodyScore,
+  describeRelativeDaysEs,
   describeVisceralFatLevel,
+  detectTreatmentZone,
+  formatTreatmentAreasSummary,
   generateAccessCode,
   getBlockedSessionDatesForPatient,
   getClinicalAlerts,
   getNextPatientAppointment,
+  getUpcomingPatientAppointments,
+  inferPatientSex,
+  resolvePatientTreatmentZones,
+  resolveSyncedPatientDiagnoses,
+  sanitizeAffectedAreas,
   sanitizeScheduledDates,
   toggleExerciseScheduledDate,
+  toggleTreatmentZone,
   validateAppointmentInput,
   validateBodyCompositionInput,
   validateEvaluationInput,
@@ -891,3 +903,353 @@ test('exercise calendar blocks scheduled kine session dates and toggles open dat
     ['2026-12-19', '2026-12-21'],
   );
 });
+
+test('inferPatientSex honors explicit sex and falls back gracefully on Spanish first names', () => {
+  assert.equal(inferPatientSex({ sex: 'Mujer', fullName: 'Alex Soto' }), 'Mujer');
+  assert.equal(inferPatientSex({ sex: 'Hombre', fullName: 'Andrea López' }), 'Hombre');
+  assert.equal(inferPatientSex({ fullName: 'Sofía Méndez Valdés' }), 'Mujer');
+  assert.equal(inferPatientSex({ fullName: 'Martín Paredes Silva' }), 'Hombre');
+  assert.equal(inferPatientSex({ fullName: 'Valentina Rojas' }), 'Mujer');
+  assert.equal(inferPatientSex({ fullName: 'Diego Fuentes' }), 'Hombre');
+});
+
+test('detectTreatmentZone identifies anatomical regions and laterality from diagnosis and affectedArea', () => {
+  assert.deepEqual(
+    detectTreatmentZone('Reconstrucción LCA rodilla derecha (Semana 8)'),
+    { zoneId: 'rodilla-der', label: 'Rodilla derecha' },
+  );
+  assert.deepEqual(
+    detectTreatmentZone('Lumbalgia mecánica inespecífica con rigidez matutina'),
+    { zoneId: 'lumbar', label: 'Columna lumbar' },
+  );
+  assert.deepEqual(
+    detectTreatmentZone('Tendinopatía del manguito rotador (Supraespinoso)'),
+    { zoneId: 'hombro-der', label: 'Hombro derecho' },
+  );
+  assert.deepEqual(
+    detectTreatmentZone('Esguince lateral de tobillo grado II', 'Tobillo izquierdo'),
+    { zoneId: 'tobillo-izq', label: 'Tobillo izquierdo' },
+  );
+  assert.deepEqual(
+    detectTreatmentZone('Cervicalgia tensional crónica'),
+    { zoneId: 'cervical', label: 'Columna cervical' },
+  );
+  assert.deepEqual(
+    detectTreatmentZone('Condromalacia rotuliana bilateral'),
+    { zoneId: 'rodilla-bilateral', label: 'Ambas rodillas' },
+  );
+});
+
+test('buildPatientWeeklyPlan differentiates kine sessions vs Casa, Gym, Casa·Gym, and rest days (Mon–Sun)', () => {
+  // REF_DATE = 2026-12-18 (Friday) -> Mon 2026-12-14 .. Sun 2026-12-20
+  const appts: Appointment[] = [
+    {
+      id: 'appt-mon',
+      kinesiologistId: 'k1',
+      patientId: 'pat-sofia',
+      patientName: 'Sofía',
+      patientEmail: 'sofia@test.cl',
+      date: '2026-12-14', // Monday
+      time: '09:30',
+      durationMinutes: 60,
+      sessionType: 'Reevaluación',
+      modality: 'Consulta',
+      status: 'Realizada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-14T10:00:00Z',
+    },
+    {
+      id: 'appt-fri',
+      kinesiologistId: 'k1',
+      patientId: 'pat-sofia',
+      patientName: 'Sofía',
+      patientEmail: 'sofia@test.cl',
+      date: '2026-12-18', // Friday (today)
+      time: '10:00',
+      durationMinutes: 60,
+      sessionType: 'Sesión Kinésica',
+      modality: 'Consulta',
+      status: 'Confirmada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-15T10:00:00Z',
+    },
+  ];
+
+  const exs: PrescribedExercise[] = [
+    {
+      ...sampleExercises[0], // Casa
+      patientId: 'pat-sofia',
+      scheduledDates: ['2026-12-15', '2026-12-16', '2026-12-18'], // Tue, Wed, Fri (Fri blocked by kine)
+    },
+    {
+      ...sampleExercises[1], // Gimnasio
+      patientId: 'pat-sofia',
+      scheduledDates: ['2026-12-16', '2026-12-19'], // Wed, Sat
+    },
+  ];
+
+  const logs: WorkoutLog[] = [
+    {
+      ...makeLog(-3), // Tue 2026-12-15
+      patientId: 'pat-sofia',
+      date: '2026-12-15',
+      location: 'Casa',
+    },
+  ];
+
+  const week = buildPatientWeeklyPlan(REF_DATE, appts, exs, logs, 'pat-sofia');
+  assert.equal(week.length, 7);
+  assert.deepEqual(
+    week.map((d) => d.dayShort),
+    ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'],
+  );
+  // Mon = Kine (Realizada)
+  assert.equal(week[0].dayKind, 'kine');
+  assert.equal(week[0].kineAppointment?.time, '09:30');
+  // Tue = Casa (scheduled + logged)
+  assert.equal(week[1].dayKind, 'casa');
+  assert.equal(week[1].completedLogCount, 1);
+  // Wed = Casa + Gym
+  assert.equal(week[2].dayKind, 'casa-gym');
+  assert.equal(week[2].scheduledHomeCount, 1);
+  assert.equal(week[2].scheduledGymCount, 1);
+  // Thu = Libre
+  assert.equal(week[3].dayKind, 'libre');
+  // Fri (Today) = Kine (overrides exercise scheduled on Fri)
+  assert.equal(week[4].isToday, true);
+  assert.equal(week[4].dayKind, 'kine');
+  assert.equal(week[4].scheduledHomeCount, 0);
+  // Sat = Gym
+  assert.equal(week[5].dayKind, 'gym');
+  // Sun = Libre
+  assert.equal(week[6].dayKind, 'libre');
+});
+
+test('multi-zone anatomical helpers toggle, sanitize, and resolve multiple zones and legacy bilateral fallbacks', () => {
+  // Explicit multi-zone selection
+  const multi = resolvePatientTreatmentZones({
+    affectedAreas: ['rodilla-der', 'lumbar', 'cadera-der'],
+    diagnosis: 'Post-op LCA rodilla derecha',
+  });
+  assert.deepEqual(multi.zoneIds, ['rodilla-der', 'lumbar', 'cadera-der']);
+  assert.deepEqual(multi.labels, ['Rodilla derecha', 'Columna lumbar', 'Cadera derecha']);
+
+  // Intentionally cleared empty array stays empty (does not re-infer from diagnosis)
+  const cleared = resolvePatientTreatmentZones({
+    affectedAreas: [],
+    diagnosis: 'Post-op LCA rodilla derecha',
+  });
+  assert.deepEqual(cleared.zoneIds, []);
+  assert.deepEqual(cleared.labels, []);
+
+  // Legacy patient without affectedAreas expands bilateral diagnosis into both left & right zones
+  const bilateralFallback = resolvePatientTreatmentZones({
+    diagnosis: 'Condromalacia rotuliana bilateral',
+  });
+  assert.deepEqual(bilateralFallback.zoneIds, ['rodilla-der', 'rodilla-izq']);
+  assert.deepEqual(bilateralFallback.labels, ['Rodilla derecha', 'Rodilla izquierda']);
+
+  // toggleTreatmentZone adds, removes, and preserves order
+  const added1 = toggleTreatmentZone(['rodilla-der'], 'lumbar');
+  assert.deepEqual(added1, ['rodilla-der', 'lumbar']);
+  const added2 = toggleTreatmentZone(added1, 'cadera-der');
+  assert.deepEqual(added2, ['rodilla-der', 'lumbar', 'cadera-der']);
+  const removed = toggleTreatmentZone(added2, 'lumbar');
+  assert.deepEqual(removed, ['rodilla-der', 'cadera-der']);
+
+  // sanitizeAffectedAreas drops invalid values and duplicates
+  assert.deepEqual(
+    sanitizeAffectedAreas(['rodilla-der', 'invalid-zone', 'rodilla-der', 'tobillo-izq']),
+    ['rodilla-der', 'tobillo-izq'],
+  );
+
+  // formatTreatmentAreasSummary stays within Firestore 80-char limit
+  const summary = formatTreatmentAreasSummary([
+    'cervical',
+    'hombro-der',
+    'hombro-izq',
+    'espalda-alta',
+    'lumbar',
+    'rodilla-der',
+  ]);
+  assert.ok(summary.length <= 80);
+  assert.ok(summary.startsWith('Columna cervical, Hombro derecho'));
+});
+
+test('diagnosis sync helpers resolve medical & kinesic diagnoses and build evaluation-to-patient sync patches', () => {
+  // Prefers master patient medicalDiagnosis and diagnosis
+  const syncedDirect = resolveSyncedPatientDiagnoses(
+    {
+      medicalDiagnosis: 'Rotura LCA rodilla derecha',
+      diagnosis: 'Déficit de flexión activa; pronóstico favorable en 12 semanas.',
+    },
+    [],
+  );
+  assert.equal(syncedDirect.medicalDiagnosis, 'Rotura LCA rodilla derecha');
+  assert.equal(
+    syncedDirect.kinesicDiagnosisAndPrognosis,
+    'Déficit de flexión activa; pronóstico favorable en 12 semanas.',
+  );
+
+  // Falls back to latest evaluation anamnesis.medicalDiagnosis for legacy patients without medicalDiagnosis
+  const legacyEval: ClinicalEvaluation = {
+    id: 'ev-legacy',
+    patientId: 'p-1',
+    kinesiologistId: 'k-1',
+    date: '2026-12-10',
+    type: 'Inicial',
+    painRestEva: 1,
+    painMovementEva: 3,
+    romDegrees: 115,
+    romJointLabel: 'Flexión rodilla',
+    strengthDaniels: 4,
+    functionalTestName: 'Lysholm',
+    functionalScore: 76,
+    clinicalSummary: 'Pronóstico favorable con fortalecimiento progresivo.',
+    anamnesis: {
+      medicalDiagnosis: 'Meniscopatía medial rodilla derecha',
+    },
+    createdAt: '2026-12-10T10:00:00Z',
+  };
+  const syncedFallback = resolveSyncedPatientDiagnoses(
+    { diagnosis: 'Déficit de control motor en rodilla derecha.' },
+    [legacyEval],
+  );
+  assert.equal(syncedFallback.medicalDiagnosis, 'Meniscopatía medial rodilla derecha');
+  assert.equal(
+    syncedFallback.kinesicDiagnosisAndPrognosis,
+    'Déficit de control motor en rodilla derecha.',
+  );
+
+  // Evaluation save syncs both medicalDiagnosis and clinicalSummary back to Patient within Firestore limits
+  const patch = buildPatientDiagnosisSyncPatch({
+    anamnesis: { medicalDiagnosis: '  Tendinopatía supraespinoso derecho  ' },
+    clinicalSummary: '  Disquinesia escapular con pronóstico favorable en 6 semanas.  ',
+  });
+  assert.equal(patch.medicalDiagnosis, 'Tendinopatía supraespinoso derecho');
+  assert.equal(patch.diagnosis, 'Disquinesia escapular con pronóstico favorable en 6 semanas.');
+
+  // Rejects medicalDiagnosis > 300 chars in patient validator
+  const overlongMedical = validatePatientInput(
+    {
+      fullName: 'Camila Soto',
+      documentId: '18.200.111-4',
+      birthDate: '1994-03-15',
+      healthInsurance: 'Isapre',
+      patientEmail: 'camila@test.cl',
+      medicalDiagnosis: 'M'.repeat(301),
+      diagnosis: 'Pronóstico favorable',
+      goals: '',
+      accessCode: 'CAM-1234',
+    },
+    REF_DATE,
+  );
+  assert.ok(overlongMedical !== null);
+});
+
+test('getUpcomingPatientAppointments, describeRelativeDaysEs, and buildExercisesByDateMap support patient home and routine calendar', () => {
+  const appts: Appointment[] = [
+    {
+      id: 'a-past',
+      kinesiologistId: 'k1',
+      patientId: 'p1',
+      patientName: 'Ana',
+      patientEmail: 'ana@test.cl',
+      date: '2026-12-17',
+      time: '09:00',
+      durationMinutes: 60,
+      sessionType: 'Sesión Kinésica',
+      modality: 'Consulta',
+      status: 'Realizada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-10T10:00:00Z',
+    },
+    {
+      id: 'a-later',
+      kinesiologistId: 'k1',
+      patientId: 'p1',
+      patientName: 'Ana',
+      patientEmail: 'ana@test.cl',
+      date: '2026-12-23',
+      time: '11:00',
+      durationMinutes: 60,
+      sessionType: 'Sesión Kinésica',
+      modality: 'Consulta',
+      status: 'Confirmada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-10T10:00:00Z',
+    },
+    {
+      id: 'a-cancel',
+      kinesiologistId: 'k1',
+      patientId: 'p1',
+      patientName: 'Ana',
+      patientEmail: 'ana@test.cl',
+      date: '2026-12-19',
+      time: '10:00',
+      durationMinutes: 60,
+      sessionType: 'Control',
+      modality: 'Online',
+      status: 'Cancelada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-10T10:00:00Z',
+    },
+    {
+      id: 'a-next',
+      kinesiologistId: 'k1',
+      patientId: 'p1',
+      patientName: 'Ana',
+      patientEmail: 'ana@test.cl',
+      date: '2026-12-20',
+      time: '09:30',
+      durationMinutes: 45,
+      sessionType: 'Reevaluación',
+      modality: 'Consulta',
+      status: 'Pendiente',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-10T10:00:00Z',
+    },
+  ];
+
+  const upcoming = getUpcomingPatientAppointments(appts, 'p1', '2026-12-18');
+  assert.deepEqual(
+    upcoming.map((a) => a.id),
+    ['a-next', 'a-later'],
+  );
+
+  assert.equal(describeRelativeDaysEs('2026-12-18', '2026-12-18'), 'Hoy');
+  assert.equal(describeRelativeDaysEs('2026-12-19', '2026-12-18'), 'Mañana');
+  assert.equal(describeRelativeDaysEs('2026-12-23', '2026-12-18'), 'En 5 días');
+  assert.equal(describeRelativeDaysEs('2026-12-17', '2026-12-18'), 'Ayer');
+
+  const exs: PrescribedExercise[] = [
+    {
+      ...sampleExercises[0],
+      id: 'ex-home',
+      active: true,
+      scheduledDates: ['2026-12-19', '2026-12-20', '2026-12-21'],
+    },
+    {
+      ...sampleExercises[1],
+      id: 'ex-paused',
+      active: false,
+      scheduledDates: ['2026-12-19'],
+    },
+  ];
+
+  // Block 2026-12-20 (kine session date)
+  const map = buildExercisesByDateMap(exs, new Set(['2026-12-20']));
+  assert.deepEqual(
+    (map.get('2026-12-19') ?? []).map((e) => e.id),
+    ['ex-home'],
+  );
+  assert.equal(map.has('2026-12-20'), false);
+  assert.deepEqual(
+    (map.get('2026-12-21') ?? []).map((e) => e.id),
+    ['ex-home'],
+  );
+});
+
+
+
+

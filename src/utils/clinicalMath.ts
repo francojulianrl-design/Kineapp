@@ -1,15 +1,19 @@
 import type {
+  AnatomicalZoneId,
   Appointment,
   BodyCompositionRecord,
   ClinicalEvaluation,
   ClinicalEvolution,
   DayShort,
   DailyReminder,
+  EvaluationAnamnesis,
   EvaluationBodyComposition,
   HealthInsurance,
   PainCharacter,
   Patient,
+  PatientSex,
   PrescribedExercise,
+  SelectableZoneId,
   WorkoutLog,
 } from '../types/clinical';
 
@@ -20,8 +24,9 @@ export const BLUEPRINT_LIMITS = {
   documentIdMax: 40,
   emailMax: 160,
   phoneMax: 40,
+  medicalDiagnosisMax: 300,
   diagnosisMin: 2,
-  diagnosisMax: 200,
+  diagnosisMax: 800,
   goalsMax: 500,
   accessCodePattern: /^[A-Z0-9-]+$/,
   datePattern: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/,
@@ -554,6 +559,7 @@ export function validatePatientInput(input: {
   patientEmail: string;
   weightKg?: number;
   heightCm?: number;
+  medicalDiagnosis?: string;
   diagnosis: string;
   goals: string;
   accessCode: string;
@@ -591,9 +597,13 @@ export function validatePatientInput(input: {
   if (input.patientEmail.trim().length > 0 && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.patientEmail.trim())) {
     return 'Ingresa un correo electrónico válido para vincular la app del paciente.';
   }
+  const medDiag = (input.medicalDiagnosis ?? '').trim();
+  if (medDiag.length > BLUEPRINT_LIMITS.medicalDiagnosisMax) {
+    return `El diagnóstico médico no puede superar ${BLUEPRINT_LIMITS.medicalDiagnosisMax} caracteres.`;
+  }
   const diag = input.diagnosis.trim();
   if (diag.length < BLUEPRINT_LIMITS.diagnosisMin || diag.length > BLUEPRINT_LIMITS.diagnosisMax) {
-    return 'El diagnóstico clínico es obligatorio (2 a 200 caracteres).';
+    return `El diagnóstico kinésico es obligatorio (${BLUEPRINT_LIMITS.diagnosisMin} a ${BLUEPRINT_LIMITS.diagnosisMax} caracteres).`;
   }
   if (input.goals.trim().length > BLUEPRINT_LIMITS.goalsMax) {
     return 'Los objetivos clínicos no pueden superar 500 caracteres.';
@@ -983,12 +993,12 @@ export function validateAppointmentInput(input: {
   return null;
 }
 
-export function getNextPatientAppointment(
+export function getUpcomingPatientAppointments(
   appointments: Appointment[],
   patientId: string,
   referenceIso: string,
-): Appointment | null {
-  const upcoming = appointments
+): Appointment[] {
+  return appointments
     .filter(
       (a) =>
         a.patientId === patientId &&
@@ -997,7 +1007,44 @@ export function getNextPatientAppointment(
         a.date >= referenceIso,
     )
     .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
-  return upcoming[0] ?? null;
+}
+
+export function getNextPatientAppointment(
+  appointments: Appointment[],
+  patientId: string,
+  referenceIso: string,
+): Appointment | null {
+  return getUpcomingPatientAppointments(appointments, patientId, referenceIso)[0] ?? null;
+}
+
+export function describeRelativeDaysEs(targetIso: string, referenceIso: string): string {
+  const [ty, tm, td] = targetIso.split('-').map(Number);
+  const [ry, rm, rd] = referenceIso.split('-').map(Number);
+  const targetUtc = Date.UTC(ty, tm - 1, td);
+  const refUtc = Date.UTC(ry, rm - 1, rd);
+  const diffDays = Math.round((targetUtc - refUtc) / 86_400_000);
+  if (diffDays === 0) return 'Hoy';
+  if (diffDays === 1) return 'Mañana';
+  if (diffDays > 1) return `En ${diffDays} días`;
+  if (diffDays === -1) return 'Ayer';
+  return `Hace ${Math.abs(diffDays)} días`;
+}
+
+export function buildExercisesByDateMap(
+  exercises: PrescribedExercise[],
+  blockedDates?: Set<string>,
+): Map<string, PrescribedExercise[]> {
+  const map = new Map<string, PrescribedExercise[]>();
+  for (const ex of exercises) {
+    if (!ex.active) continue;
+    const cleanDates = sanitizeScheduledDates(ex.scheduledDates, blockedDates);
+    for (const iso of cleanDates) {
+      const list = map.get(iso) ?? [];
+      list.push(ex);
+      map.set(iso, list);
+    }
+  }
+  return map;
 }
 
 export const DEFAULT_PLAN_SESSIONS = 10;
@@ -1148,5 +1195,415 @@ export function toggleExerciseScheduledDate(
     changed: true,
   };
 }
+
+export const SELECTABLE_ZONES: readonly { id: SelectableZoneId; label: string }[] = [
+  { id: 'cervical', label: 'Columna cervical' },
+  { id: 'hombro-der', label: 'Hombro derecho' },
+  { id: 'hombro-izq', label: 'Hombro izquierdo' },
+  { id: 'espalda-alta', label: 'Espalda alta / Dorsal' },
+  { id: 'lumbar', label: 'Columna lumbar' },
+  { id: 'codo-der', label: 'Codo derecho' },
+  { id: 'codo-izq', label: 'Codo izquierdo' },
+  { id: 'muneca-der', label: 'Muñeca derecha' },
+  { id: 'muneca-izq', label: 'Muñeca izquierda' },
+  { id: 'cadera-der', label: 'Cadera derecha' },
+  { id: 'cadera-izq', label: 'Cadera izquierda' },
+  { id: 'rodilla-der', label: 'Rodilla derecha' },
+  { id: 'rodilla-izq', label: 'Rodilla izquierda' },
+  { id: 'tobillo-der', label: 'Tobillo derecho' },
+  { id: 'tobillo-izq', label: 'Tobillo izquierdo' },
+];
+
+export const VALID_SELECTABLE_ZONE_IDS: readonly SelectableZoneId[] = SELECTABLE_ZONES.map((z) => z.id);
+
+const SELECTABLE_ZONE_SET = new Set<string>(VALID_SELECTABLE_ZONE_IDS);
+const SELECTABLE_ZONE_LABEL_MAP = new Map<SelectableZoneId, string>(
+  SELECTABLE_ZONES.map((z) => [z.id, z.label]),
+);
+
+export const TREATMENT_AREA_OPTIONS: readonly string[] = SELECTABLE_ZONES.map((z) => z.label);
+
+export function getSelectableZoneLabel(zoneId: SelectableZoneId): string {
+  return SELECTABLE_ZONE_LABEL_MAP.get(zoneId) ?? zoneId;
+}
+
+export function expandAnatomicalZoneToSelectable(zoneId: AnatomicalZoneId): SelectableZoneId[] {
+  switch (zoneId) {
+    case 'hombro-bilateral':
+      return ['hombro-der', 'hombro-izq'];
+    case 'cadera-bilateral':
+      return ['cadera-der', 'cadera-izq'];
+    case 'rodilla-bilateral':
+      return ['rodilla-der', 'rodilla-izq'];
+    case 'tobillo-bilateral':
+      return ['tobillo-der', 'tobillo-izq'];
+    default:
+      return [zoneId];
+  }
+}
+
+export function sanitizeAffectedAreas(areas: unknown): SelectableZoneId[] {
+  if (!Array.isArray(areas)) return [];
+  const seen = new Set<SelectableZoneId>();
+  const result: SelectableZoneId[] = [];
+  for (const raw of areas) {
+    if (typeof raw !== 'string') continue;
+    if (!SELECTABLE_ZONE_SET.has(raw)) continue;
+    const id = raw as SelectableZoneId;
+    if (!seen.has(id)) {
+      seen.add(id);
+      result.push(id);
+    }
+  }
+  return result.slice(0, SELECTABLE_ZONES.length);
+}
+
+export function toggleTreatmentZone(
+  currentZones: SelectableZoneId[],
+  zoneId: SelectableZoneId,
+): SelectableZoneId[] {
+  const clean = sanitizeAffectedAreas(currentZones);
+  if (!SELECTABLE_ZONE_SET.has(zoneId)) return clean;
+  if (clean.includes(zoneId)) {
+    return clean.filter((id) => id !== zoneId);
+  }
+  return [...clean, zoneId];
+}
+
+export function formatTreatmentAreasSummary(zoneIds: SelectableZoneId[]): string {
+  const clean = sanitizeAffectedAreas(zoneIds);
+  if (clean.length === 0) return '';
+  return clean.map(getSelectableZoneLabel).join(', ').slice(0, 80);
+}
+
+const COMMON_FEMALE_NAMES = new Set([
+  'sofia', 'valentina', 'camila', 'martina', 'isidora', 'florencia', 'emilia', 'antonia',
+  'catalina', 'fernanda', 'paula', 'maria', 'lucia', 'daniela', 'javiera', 'constanza',
+  'francisca', 'andrea', 'carolina', 'natalia', 'claudia', 'alejandra', 'macarena',
+  'gabriela', 'barbara', 'karina', 'veronica', 'patricia', 'lorena', 'monica', 'carmen',
+  'elena', 'ana', 'laura', 'sara', 'julieta', 'trinidad', 'amanda', 'belen', 'rocio',
+  'pilar', 'ines', 'beatriz', 'raquel', 'silvia', 'teresa', 'marta', 'marisol',
+]);
+
+const COMMON_MALE_NAMES = new Set([
+  'martin', 'diego', 'franco', 'mateo', 'benjamin', 'vicente', 'lucas', 'matias',
+  'sebastian', 'nicolas', 'tomas', 'cristobal', 'agustin', 'joaquin', 'felipe', 'rodrigo',
+  'ignacio', 'gabriel', 'daniel', 'carlos', 'juan', 'jose', 'pedro', 'pablo', 'luis',
+  'jorge', 'miguel', 'andres', 'alejandro', 'francisco', 'ricardo', 'eduardo', 'fernando',
+  'roberto', 'sergio', 'hector', 'cristian', 'gonzalo', 'claudio', 'patricio', 'marcelo',
+  'mauricio', 'raul', 'oscar', 'esteban', 'alonso', 'maximiliano', 'bruno', 'emilio',
+]);
+
+/**
+ * Returns explicit patient sex if stored, or infers Hombre/Mujer gracefully from Spanish first name
+ * for legacy records created before sex was captured.
+ */
+export function inferPatientSex(patient: { sex?: PatientSex; fullName: string }): PatientSex {
+  if (patient.sex === 'Hombre' || patient.sex === 'Mujer') {
+    return patient.sex;
+  }
+  const firstRaw = patient.fullName.trim().split(/\s+/)[0] ?? '';
+  const first = firstRaw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (COMMON_FEMALE_NAMES.has(first)) return 'Mujer';
+  if (COMMON_MALE_NAMES.has(first)) return 'Hombre';
+  if (first.endsWith('a') && !first.endsWith('ia') && first !== 'luca') return 'Mujer';
+  if (first.endsWith('ia')) return 'Mujer';
+  return 'Hombre';
+}
+
+export interface TreatmentZoneInfo {
+  zoneId: AnatomicalZoneId;
+  label: string;
+}
+
+function normalizeForMatch(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+/**
+ * Maps explicit affectedArea, clinical diagnosis, and optional ROM joint label to an anatomical zone
+ * and clean Spanish display label for the patient body silhouette.
+ */
+export function detectTreatmentZone(
+  diagnosis: string,
+  affectedArea?: string,
+  romJointLabel?: string,
+): TreatmentZoneInfo {
+  const combined = normalizeForMatch([affectedArea ?? '', diagnosis, romJointLabel ?? ''].join(' '));
+
+  const isBilateral = /\bbilateral\b|\bamb[oa]s\b|\brodillas\b|\bhombros\b|\btobillos\b|\bcaderas\b/.test(combined);
+  const isLeft = /\bizquierd[oa]?\b|\bizq\b/.test(combined);
+  const isRight = /\bderech[oa]?\b|\bder\b/.test(combined);
+
+  const pickSide = (defaultSide: 'der' | 'izq' = 'der'): 'der' | 'izq' | 'bilateral' => {
+    if (isBilateral) return 'bilateral';
+    if (isLeft && !isRight) return 'izq';
+    if (isRight && !isLeft) return 'der';
+    return defaultSide;
+  };
+
+  if (/cervical|cuello|torticolis|latigazo/.test(combined)) {
+    return { zoneId: 'cervical', label: 'Columna cervical' };
+  }
+
+  if (/lumbar|lumbalgia|lumbociatica|ciatica|espalda baja|disco l[1-5]|sacro/.test(combined)) {
+    return { zoneId: 'lumbar', label: 'Columna lumbar' };
+  }
+
+  if (/dorsal|toracic|escapul|espalda alta|cifosis/.test(combined)) {
+    return { zoneId: 'espalda-alta', label: 'Espalda alta / Dorsal' };
+  }
+
+  if (/rodilla|lca|ligamento cruzado|menisc|rotul|patel|cuadriceps|condromalacia/.test(combined)) {
+    const side = pickSide('der');
+    if (side === 'bilateral') return { zoneId: 'rodilla-bilateral', label: 'Ambas rodillas' };
+    return side === 'izq'
+      ? { zoneId: 'rodilla-izq', label: 'Rodilla izquierda' }
+      : { zoneId: 'rodilla-der', label: 'Rodilla derecha' };
+  }
+
+  if (/hombro|manguito|supraespinoso|subacromial|clavicula|glenohumeral|deltoides/.test(combined)) {
+    const side = pickSide('der');
+    if (side === 'bilateral') return { zoneId: 'hombro-bilateral', label: 'Ambos hombros' };
+    return side === 'izq'
+      ? { zoneId: 'hombro-izq', label: 'Hombro izquierdo' }
+      : { zoneId: 'hombro-der', label: 'Hombro derecho' };
+  }
+
+  if (/tobillo|pie|esguince|lpaa|aquil|plantar|fascitis|perone|talocrural/.test(combined)) {
+    const side = pickSide('der');
+    if (side === 'bilateral') return { zoneId: 'tobillo-bilateral', label: 'Ambos tobillos' };
+    return side === 'izq'
+      ? { zoneId: 'tobillo-izq', label: 'Tobillo izquierdo' }
+      : { zoneId: 'tobillo-der', label: 'Tobillo derecho' };
+  }
+
+  if (/cadera|gluteo|trocanter|pubalgia|inguinal|coxofemoral|piriforme/.test(combined)) {
+    const side = pickSide('der');
+    if (side === 'bilateral') return { zoneId: 'cadera-bilateral', label: 'Ambas caderas' };
+    return side === 'izq'
+      ? { zoneId: 'cadera-izq', label: 'Cadera izquierda' }
+      : { zoneId: 'cadera-der', label: 'Cadera derecha' };
+  }
+
+  if (/codo|epicondilitis|epitrocleitis|olecranon/.test(combined)) {
+    const side = pickSide('der');
+    return side === 'izq'
+      ? { zoneId: 'codo-izq', label: 'Codo izquierdo' }
+      : { zoneId: 'codo-der', label: 'Codo derecho' };
+  }
+
+  if (/muneca|mano|tunel carpiano|carpo|dedo|pulgar/.test(combined)) {
+    const side = pickSide('der');
+    return side === 'izq'
+      ? { zoneId: 'muneca-izq', label: 'Muñeca izquierda' }
+      : { zoneId: 'muneca-der', label: 'Muñeca derecha' };
+  }
+
+  return { zoneId: 'lumbar', label: affectedArea?.trim() || 'Zona lumbar / Core' };
+}
+
+export interface ResolvedTreatmentZones {
+  zoneIds: SelectableZoneId[];
+  labels: string[];
+}
+
+/**
+ * Resolves the active illuminated zones for a patient's silhouette.
+ * Respects explicit multi-zone selection (including an intentionally cleared `[]`),
+ * and falls back to diagnosis/affectedArea detection with bilateral expansion for legacy records.
+ */
+export function resolvePatientTreatmentZones(
+  patient: {
+    affectedAreas?: SelectableZoneId[];
+    affectedArea?: string;
+    diagnosis: string;
+  },
+  romJointLabel?: string,
+): ResolvedTreatmentZones {
+  if (Array.isArray(patient.affectedAreas)) {
+    const zoneIds = sanitizeAffectedAreas(patient.affectedAreas);
+    return {
+      zoneIds,
+      labels: zoneIds.map(getSelectableZoneLabel),
+    };
+  }
+  const detected = detectTreatmentZone(patient.diagnosis, patient.affectedArea, romJointLabel);
+  const zoneIds = expandAnatomicalZoneToSelectable(detected.zoneId);
+  return {
+    zoneIds,
+    labels: zoneIds.map(getSelectableZoneLabel),
+  };
+}
+
+export type WeeklyDayKind = 'kine' | 'casa' | 'gym' | 'casa-gym' | 'libre';
+
+export interface PatientWeeklyDayPlan {
+  iso: string;
+  dayShort: DayShort;
+  dayNum: number;
+  isToday: boolean;
+  isPast: boolean;
+  isFuture: boolean;
+  hasKineSession: boolean;
+  kineAppointment: Appointment | null;
+  scheduledHomeCount: number;
+  scheduledGymCount: number;
+  scheduledExerciseTitles: string[];
+  completedLogCount: number;
+  dayKind: WeeklyDayKind;
+}
+
+/**
+ * Builds the Monday–Sunday weekly training schedule for a patient, explicitly separating
+ * scheduled kinesiology sessions ("kine") from Home / Gym workout days ("casa", "gym", "casa-gym")
+ * and rest days ("libre").
+ */
+export function buildPatientWeeklyPlan(
+  referenceIso: string,
+  appointments: Appointment[],
+  exercises: PrescribedExercise[],
+  logs: WorkoutLog[],
+  patientId: string,
+): PatientWeeklyDayPlan[] {
+  const [y, m, d] = referenceIso.split('-').map(Number);
+  const refUtc = new Date(Date.UTC(y, m - 1, d));
+  const mondayOffset = (refUtc.getUTCDay() + 6) % 7; // 0 = Lun .. 6 = Dom
+  const mondayIso = addDaysIso(referenceIso, -mondayOffset);
+
+  const blockedByDate = getBlockedSessionDatesForPatient(appointments, patientId);
+  const blockedDatesSet = new Set(blockedByDate.keys());
+  const activeExercises = exercises.filter((ex) => ex.active);
+
+  const plan: PatientWeeklyDayPlan[] = [];
+
+  for (let i = 0; i < 7; i += 1) {
+    const iso = addDaysIso(mondayIso, i);
+    const kineAppt = blockedByDate.get(iso)?.[0] ?? null;
+    const hasKineSession = kineAppt !== null;
+
+    let scheduledHomeCount = 0;
+    let scheduledGymCount = 0;
+    const scheduledExerciseTitles: string[] = [];
+
+    if (!hasKineSession) {
+      for (const ex of activeExercises) {
+        const cleanDates = sanitizeScheduledDates(ex.scheduledDates, blockedDatesSet);
+        if (cleanDates.includes(iso)) {
+          scheduledExerciseTitles.push(ex.title);
+          if (ex.location === 'Casa') {
+            scheduledHomeCount += 1;
+          } else if (ex.location === 'Gimnasio') {
+            scheduledGymCount += 1;
+          } else {
+            scheduledHomeCount += 1;
+            scheduledGymCount += 1;
+          }
+        }
+      }
+    }
+
+    const dayLogs = logs.filter((l) => l.date === iso);
+    const loggedHome = dayLogs.some((l) => l.location === 'Casa');
+    const loggedGym = dayLogs.some((l) => l.location === 'Gimnasio');
+
+    let dayKind: WeeklyDayKind = 'libre';
+    if (hasKineSession) {
+      dayKind = 'kine';
+    } else {
+      const hasHome = scheduledHomeCount > 0 || loggedHome;
+      const hasGym = scheduledGymCount > 0 || loggedGym;
+      if (hasHome && hasGym) {
+        dayKind = 'casa-gym';
+      } else if (hasGym) {
+        dayKind = 'gym';
+      } else if (hasHome) {
+        dayKind = 'casa';
+      }
+    }
+
+    plan.push({
+      iso,
+      dayShort: getDayShortFromIso(iso),
+      dayNum: Number(iso.split('-')[2]),
+      isToday: iso === referenceIso,
+      isPast: iso < referenceIso,
+      isFuture: iso > referenceIso,
+      hasKineSession,
+      kineAppointment: kineAppt,
+      scheduledHomeCount,
+      scheduledGymCount,
+      scheduledExerciseTitles,
+      completedLogCount: dayLogs.length,
+      dayKind,
+    });
+  }
+
+  return plan;
+}
+
+export interface SyncedPatientDiagnoses {
+  medicalDiagnosis: string;
+  kinesicDiagnosisAndPrognosis: string;
+}
+
+/**
+ * Resolves the synchronized medical diagnosis and kinesic diagnosis / prognosis
+ * for pre-filling new evaluations or displaying on the patient silhouette card.
+ * Prefers the master Patient fields and gracefully falls back to the latest
+ * clinical evaluation for older records created before medicalDiagnosis existed.
+ */
+export function resolveSyncedPatientDiagnoses(
+  patient: Pick<Patient, 'medicalDiagnosis' | 'diagnosis'>,
+  evaluations: ClinicalEvaluation[] = [],
+): SyncedPatientDiagnoses {
+  const sortedEvals = [...evaluations].sort(
+    (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt),
+  );
+  const latestEvalMedicalDiag = sortedEvals
+    .map((ev) => ev.anamnesis?.medicalDiagnosis?.trim() ?? '')
+    .find((val) => val.length > 0);
+
+  const medicalDiagnosis = (patient.medicalDiagnosis ?? '').trim() || latestEvalMedicalDiag || '';
+  const kinesicDiagnosisAndPrognosis = (patient.diagnosis ?? '').trim();
+
+  return {
+    medicalDiagnosis,
+    kinesicDiagnosisAndPrognosis,
+  };
+}
+
+/**
+ * Builds the master Patient sync patch whenever a clinical evaluation is saved,
+ * ensuring medicalDiagnosis (Section 1 Anamnesis) and diagnosis / prognosis
+ * (Section 4 clinicalSummary) remain synchronized across dossier, evaluations,
+ * and the patient app silhouette card.
+ */
+export function buildPatientDiagnosisSyncPatch(evaluation: {
+  anamnesis?: EvaluationAnamnesis;
+  clinicalSummary?: string;
+}): Partial<Pick<Patient, 'medicalDiagnosis' | 'diagnosis'>> {
+  const patch: Partial<Pick<Patient, 'medicalDiagnosis' | 'diagnosis'>> = {};
+
+  const medDiag = evaluation.anamnesis?.medicalDiagnosis?.trim();
+  if (medDiag && medDiag.length > 0) {
+    patch.medicalDiagnosis = medDiag.slice(0, BLUEPRINT_LIMITS.medicalDiagnosisMax);
+  }
+
+  const kinesicSummary = evaluation.clinicalSummary?.trim();
+  if (kinesicSummary && kinesicSummary.length >= BLUEPRINT_LIMITS.diagnosisMin) {
+    patch.diagnosis = kinesicSummary.slice(0, BLUEPRINT_LIMITS.diagnosisMax);
+  }
+
+  return patch;
+}
+
+
 
 

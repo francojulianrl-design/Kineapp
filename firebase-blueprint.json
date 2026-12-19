@@ -72,6 +72,11 @@
         "age": {
           "type": "number"
         },
+        "sex": {
+          "type": "string",
+          "enum": ["Hombre", "Mujer"],
+          "description": "Sexo del paciente para mostrar la silueta anatómica correspondiente en la app."
+        },
         "healthInsurance": {
           "type": "string",
           "enum": ["Fonasa", "Isapre", "Particular"]
@@ -88,10 +93,25 @@
           "type": "number",
           "description": "Estatura del paciente en centímetros (30 a 250 cm)."
         },
+        "medicalDiagnosis": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Diagnóstico médico de derivación o patología de base sincronizado con anamnesis y app del paciente."
+        },
         "diagnosis": {
           "type": "string",
           "minLength": 2,
-          "maxLength": 200
+          "maxLength": 800,
+          "description": "Diagnóstico kinésico y pronóstico sincronizado con las evaluaciones clínicas y la app del paciente."
+        },
+        "affectedArea": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Resumen textual de la(s) zona(s) anatómica(s) en tratamiento."
+        },
+        "affectedAreas": {
+          "type": "array",
+          "description": "Lista de identificadores de zonas anatómicas iluminadas simultáneamente en la silueta del paciente."
         },
         "phase": {
           "type": "string",
