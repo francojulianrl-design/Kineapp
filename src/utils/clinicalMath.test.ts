@@ -1,0 +1,893 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  addDaysIso,
+  buildMonthlyCalendarGrid,
+  calculateAdherencePercent,
+  calculateAgeFromBirthDate,
+  calculateBmi,
+  calculateBodyCompositionSummary,
+  calculateEvaluationDelta,
+  calculatePainTrend,
+  calculatePatientSessionMetrics,
+  calculateStreakDays,
+  calculateWeeklyActivity,
+  describeBodyScore,
+  describeVisceralFatLevel,
+  generateAccessCode,
+  getBlockedSessionDatesForPatient,
+  getClinicalAlerts,
+  getNextPatientAppointment,
+  sanitizeScheduledDates,
+  toggleExerciseScheduledDate,
+  validateAppointmentInput,
+  validateBodyCompositionInput,
+  validateEvaluationInput,
+  validateEvolutionInput,
+  validateExerciseInput,
+  validatePatientInput,
+  validateReminderInput,
+} from './clinicalMath';
+import type {
+  Appointment,
+  BodyCompositionRecord,
+  ClinicalEvaluation,
+  ClinicalEvolution,
+  Patient,
+  PrescribedExercise,
+  WorkoutLog,
+} from '../types/clinical';
+
+const REF_DATE = '2026-12-18';
+
+const sampleExercises: PrescribedExercise[] = [
+  {
+    id: 'ex-1',
+    patientId: 'p-1',
+    kinesiologistId: 'k-1',
+    title: 'Sentadilla isométrica en pared',
+    location: 'Casa',
+    category: 'Rodilla',
+    sets: 3,
+    reps: '45 seg',
+    restSeconds: 60,
+    frequency: 'Diario',
+    tips: 'Mantén rodillas alineadas sobre el segundo dedo del pie.',
+    active: true,
+    createdAt: '2026-12-01T10:00:00Z',
+    updatedAt: '2026-12-01T10:00:00Z',
+  },
+  {
+    id: 'ex-2',
+    patientId: 'p-1',
+    kinesiologistId: 'k-1',
+    title: 'Prensa unilateral controlada',
+    location: 'Gimnasio',
+    category: 'Rodilla',
+    sets: 4,
+    reps: '10 reps',
+    restSeconds: 90,
+    frequency: 'Lun-Mié-Vie',
+    tips: 'Desciende en 3 segundos sin colapso en valgo.',
+    active: true,
+    createdAt: '2026-12-01T10:00:00Z',
+    updatedAt: '2026-12-01T10:00:00Z',
+  },
+];
+
+function makeLog(offsetDays: number, painEva = 2): WorkoutLog {
+  return {
+    id: `log-${offsetDays}-${painEva}`,
+    patientId: 'p-1',
+    exerciseId: 'ex-1',
+    exerciseTitle: 'Sentadilla isométrica en pared',
+    authorUid: 'u-1',
+    date: addDaysIso(REF_DATE, offsetDays),
+    location: 'Casa',
+    painEva,
+    rpe: 6,
+    completedSets: 3,
+    createdAt: '2026-12-18T12:00:00Z',
+  };
+}
+
+test('calculateStreakDays counts consecutive active days ending today or yesterday', () => {
+  const logsToday = [makeLog(0), makeLog(-1), makeLog(-2), makeLog(-4)];
+  assert.equal(calculateStreakDays(logsToday, REF_DATE), 3);
+
+  const logsYesterday = [makeLog(-1), makeLog(-2)];
+  assert.equal(calculateStreakDays(logsYesterday, REF_DATE), 2);
+
+  const brokenLogs = [makeLog(-3), makeLog(-4)];
+  assert.equal(calculateStreakDays(brokenLogs, REF_DATE), 0);
+});
+
+test('calculateAdherencePercent computes bounded weekly adherence', () => {
+  assert.equal(calculateAdherencePercent(sampleExercises, [], REF_DATE, 7), 0);
+  const threeDaysLogs = [makeLog(0), makeLog(-1), makeLog(-3)];
+  assert.equal(calculateAdherencePercent(sampleExercises, threeDaysLogs, REF_DATE, 7), 60);
+
+  const fiveDaysLogs = [makeLog(0), makeLog(-1), makeLog(-2), makeLog(-3), makeLog(-4)];
+  assert.equal(calculateAdherencePercent(sampleExercises, fiveDaysLogs, REF_DATE, 7), 100);
+});
+
+test('calculateEvaluationDelta computes clinical improvements between initial and latest assessment', () => {
+  const evals: ClinicalEvaluation[] = [
+    {
+      id: 'ev-1',
+      patientId: 'p-1',
+      kinesiologistId: 'k-1',
+      date: '2026-11-10',
+      type: 'Inicial',
+      painRestEva: 4,
+      painMovementEva: 7,
+      romDegrees: 95,
+      romJointLabel: 'Flexión rodilla',
+      strengthDaniels: 3,
+      functionalTestName: 'Lysholm',
+      functionalScore: 54,
+      clinicalSummary: 'Edema leve post-op.',
+      createdAt: '2026-11-10T10:00:00Z',
+    },
+    {
+      id: 'ev-2',
+      patientId: 'p-1',
+      kinesiologistId: 'k-1',
+      date: '2026-12-12',
+      type: 'Reevaluación',
+      painRestEva: 1,
+      painMovementEva: 2,
+      romDegrees: 132,
+      romJointLabel: 'Flexión rodilla',
+      strengthDaniels: 4.5,
+      functionalTestName: 'Lysholm',
+      functionalScore: 84,
+      clinicalSummary: 'Excelente progresión funcional.',
+      createdAt: '2026-12-12T10:00:00Z',
+    },
+  ];
+  const delta = calculateEvaluationDelta(evals);
+  assert.equal(delta.hasComparison, true);
+  assert.equal(delta.romDelta, 37);
+  assert.equal(delta.functionalDelta, 30);
+  assert.equal(delta.painMovementDelta, -5);
+  assert.equal(delta.strengthDelta, 1.5);
+});
+
+test('calculatePainTrend merges evaluations, evolutions, and workout logs chronologically', () => {
+  const evolutions: ClinicalEvolution[] = [
+    {
+      id: 'evo-1',
+      patientId: 'p-1',
+      kinesiologistId: 'k-1',
+      date: '2026-12-10',
+      sessionNumber: 4,
+      painEva: 4,
+      mobilityNotes: 'Mejor extensión',
+      treatmentPerformed: 'Terapia manual',
+      createdAt: '2026-12-10T10:00:00Z',
+    },
+  ];
+  const trend = calculatePainTrend([], evolutions, [makeLog(0, 2), makeLog(-2, 3)]);
+  assert.equal(trend.length, 3);
+  assert.equal(trend[0].date, '2026-12-10');
+  assert.equal(trend[2].painEva, 2);
+});
+
+test('getClinicalAlerts flags high pain (EVA >= 7) and low adherence on active patients', () => {
+  const patient: Patient = {
+    id: 'p-1',
+    kinesiologistId: 'k-1',
+    kinesiologistName: 'Klgo. Franco',
+    patientEmail: 'sofia@example.com',
+    fullName: 'Sofía Méndez',
+    documentId: '18.432.110-4',
+    birthDate: '1997-05-14',
+    age: 29,
+    healthInsurance: 'Isapre',
+    diagnosis: 'Post-op LCA',
+    phase: 'Subaguda',
+    status: 'Activo',
+    goals: 'Retorno a trote sin dolor',
+    accessCode: 'SOF-4821',
+    createdAt: '2026-11-01T10:00:00Z',
+    updatedAt: '2026-11-01T10:00:00Z',
+  };
+
+  const alerts = getClinicalAlerts(
+    [patient],
+    { 'p-1': sampleExercises },
+    { 'p-1': [makeLog(0, 8)] },
+    { 'p-1': [] },
+    REF_DATE,
+  );
+  assert.equal(alerts.length, 2);
+  assert.equal(alerts[0].severity, 'alta');
+  assert.match(alerts[0].label, /EVA 8\/10/);
+});
+
+test('calculateWeeklyActivity returns Monday through Sunday week containing referenceIso', () => {
+  // REF_DATE = 2026-12-18 (Friday) -> week is Mon 2026-12-14 to Sun 2026-12-20
+  const week = calculateWeeklyActivity([makeLog(0, 2), makeLog(0, 4)], REF_DATE);
+  assert.equal(week.length, 7);
+  assert.deepEqual(
+    week.map((d) => d.dayShort),
+    ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'],
+  );
+  assert.equal(week[0].iso, '2026-12-14');
+  assert.equal(week[4].iso, REF_DATE);
+  assert.equal(week[4].completedCount, 2);
+  assert.equal(week[4].avgPain, 3);
+  assert.equal(week[6].iso, '2026-12-20');
+
+  // Sunday reference (2026-12-20) stays in the same Mon-Sun week
+  const sundayWeek = calculateWeeklyActivity([], '2026-12-20');
+  assert.equal(sundayWeek[0].iso, '2026-12-14');
+  assert.equal(sundayWeek[0].dayShort, 'Lun');
+  assert.equal(sundayWeek[6].iso, '2026-12-20');
+  assert.equal(sundayWeek[6].dayShort, 'Dom');
+});
+
+test('calculateAgeFromBirthDate computes exact age and rejects invalid or future dates', () => {
+  assert.equal(calculateAgeFromBirthDate('1997-05-14', '2026-12-18'), 29);
+  assert.equal(calculateAgeFromBirthDate('1997-12-18', '2026-12-18'), 29);
+  assert.equal(calculateAgeFromBirthDate('1997-12-19', '2026-12-18'), 28);
+  assert.equal(calculateAgeFromBirthDate('2027-01-01', '2026-12-18'), null);
+  assert.equal(calculateAgeFromBirthDate('1990-02-30', '2026-12-18'), null);
+});
+
+test('blueprint-synchronized validators reject invalid inputs and accept valid ones', () => {
+  assert.ok(
+    validatePatientInput({
+      fullName: 'A',
+      documentId: '123',
+      birthDate: '1995-04-10',
+      healthInsurance: 'Fonasa',
+      patientEmail: 'ok@test.com',
+      diagnosis: 'Esguince',
+      goals: 'Volver a correr',
+      accessCode: 'KINE-1234',
+    }, REF_DATE),
+  );
+  assert.ok(
+    validatePatientInput({
+      fullName: 'Lucía Herrera',
+      documentId: '19.222.333-4',
+      birthDate: '',
+      healthInsurance: 'Fonasa',
+      patientEmail: 'lucia@test.com',
+      diagnosis: 'Esguince de tobillo grado II',
+      goals: 'Estabilidad monopodal completa',
+      accessCode: generateAccessCode('Lucía Herrera', 4521),
+    }, REF_DATE),
+  );
+  assert.equal(
+    validatePatientInput({
+      fullName: 'Lucía Herrera',
+      documentId: '19.222.333-4',
+      birthDate: '1995-04-10',
+      healthInsurance: 'Fonasa',
+      patientEmail: 'lucia@test.com',
+      diagnosis: 'Esguince de tobillo grado II',
+      goals: 'Estabilidad monopodal completa',
+      accessCode: generateAccessCode('Lucía Herrera', 4521),
+    }, REF_DATE),
+    null,
+  );
+
+  assert.ok(
+    validateExerciseInput({
+      title: 'Puente glúteo',
+      category: 'Cadera',
+      sets: 0,
+      reps: '12',
+      restSeconds: 45,
+      frequency: 'Diario',
+      tips: 'Eleva pelvis controlando zona lumbar',
+    }),
+  );
+
+  assert.ok(
+    validateEvaluationInput({
+      date: '2026-12-18',
+      painRestEva: 1,
+      painMovementEva: 3,
+      romDegrees: 120,
+      romJointLabel: 'Flexión',
+      strengthDaniels: 6, // invalid > 5
+      functionalTestName: 'Lysholm',
+      functionalScore: 80,
+      clinicalSummary: 'Buena evolución',
+    }),
+  );
+
+  assert.ok(
+    validateEvaluationInput({
+      date: '2026-12-18',
+      painRestEva: 1,
+      painMovementEva: 3,
+      painWorstEva: 12, // invalid > 10
+      romDegrees: 120,
+      romJointLabel: 'Flexión rodilla',
+      strengthDaniels: 4,
+      functionalTestName: 'Lysholm',
+      functionalScore: 80,
+      clinicalSummary: 'Evaluación inicial',
+    }),
+  );
+
+  assert.ok(
+    validateEvaluationInput({
+      date: '2026-12-18',
+      painRestEva: 1,
+      painMovementEva: 3,
+      painWorstEva: 6,
+      romDegrees: 120,
+      romPassiveDegrees: 400, // invalid > 360
+      romJointLabel: 'Flexión rodilla',
+      strengthDaniels: 4,
+      functionalTestName: 'Lysholm',
+      functionalScore: 80,
+      clinicalSummary: 'Evaluación inicial',
+    }),
+  );
+
+  assert.equal(
+    validateEvaluationInput({
+      date: '2026-12-18',
+      painRestEva: 1,
+      painMovementEva: 3,
+      painWorstEva: 6,
+      romDegrees: 120,
+      romPassiveDegrees: 128,
+      romContralateralDegrees: 138,
+      romJointLabel: 'Flexión rodilla derecha',
+      romEntries: [
+        { jointLabel: 'Flexión rodilla derecha', activeDegrees: 120, passiveDegrees: 128, contralateralDegrees: 138 },
+        { jointLabel: 'Extensión rodilla derecha', activeDegrees: 0, passiveDegrees: 0, contralateralDegrees: 0 },
+      ],
+      strengthDaniels: 4,
+      strengthEntries: [
+        { muscle: 'Cuádriceps', daniels: 4 },
+        { muscle: 'Glúteo medio', daniels: 4.5 },
+      ],
+      functionalTestName: 'Lysholm',
+      functionalScore: 80,
+      clinicalSummary: 'Evaluación completa sin banderas rojas.',
+    }),
+    null,
+  );
+
+  assert.ok(
+    validateEvaluationInput({
+      date: '2026-12-18',
+      painRestEva: 1,
+      painMovementEva: 3,
+      romDegrees: 120,
+      romJointLabel: 'Flexión rodilla',
+      romEntries: [
+        { jointLabel: 'Extensión rodilla', activeDegrees: 410 }, // invalid > 360
+      ],
+      strengthDaniels: 4,
+      functionalTestName: 'Lysholm',
+      functionalScore: 80,
+      clinicalSummary: 'Test ROM inválido',
+    }),
+  );
+
+  assert.ok(
+    validateEvaluationInput({
+      date: '2026-12-18',
+      painRestEva: 1,
+      painMovementEva: 3,
+      romDegrees: 120,
+      romJointLabel: 'Flexión rodilla',
+      strengthDaniels: 4,
+      strengthEntries: [
+        { muscle: 'Glúteo medio', daniels: 5.5 }, // invalid > 5
+      ],
+      functionalTestName: 'Lysholm',
+      functionalScore: 80,
+      clinicalSummary: 'Test fuerza inválida',
+    }),
+  );
+
+  assert.equal(
+    validateEvaluationInput({
+      date: '2026-12-18',
+      painRestEva: 1,
+      painMovementEva: 3,
+      romDegrees: 120,
+      romJointLabel: 'Flexión rodilla',
+      strengthDaniels: 4,
+      functionalTestName: 'Lysholm',
+      functionalScore: 80,
+      clinicalSummary: 'Evaluación inicial con composición corporal Xiaomi',
+      bodyComposition: {
+        weightKg: 62.4,
+        heightCm: 165,
+        fatFreeMassKg: 46.7,
+        bodyScore: 79,
+        bodyFatPercent: 25.2,
+        totalFatMassKg: 15.7,
+        visceralFatLevel: 6,
+        muscleMassKg: 43.1,
+        musclePercent: 69.1,
+        skeletalMuscleMassKg: 24.9,
+        proteinMassKg: 10.2,
+        proteinPercent: 16.3,
+        bodyWaterKg: 33.4,
+        bodyWaterPercent: 53.5,
+        boneMineralMassKg: 2.4,
+        boneMineralPercent: 3.8,
+      },
+    }),
+    null,
+  );
+
+  assert.ok(
+    validateEvaluationInput({
+      date: '2026-12-18',
+      painRestEva: 1,
+      painMovementEva: 3,
+      romDegrees: 120,
+      romJointLabel: 'Flexión rodilla',
+      strengthDaniels: 4,
+      functionalTestName: 'Lysholm',
+      functionalScore: 80,
+      clinicalSummary: 'Test composición corporal inválida',
+      bodyComposition: {
+        weightKg: 62.4,
+        bodyFatPercent: 95, // invalid > 80
+      },
+    }),
+  );
+
+  assert.ok(
+    validateReminderInput({
+      title: 'Movilidad',
+      time: '99:99',
+      days: ['Lun'],
+    }),
+  );
+});
+
+test('buildMonthlyCalendarGrid builds a Monday-first month grid with accurate day boundaries', () => {
+  // December 2026 starts on Tuesday (offset 1 from Monday) and has 31 days -> 35 cells
+  const dec2026 = buildMonthlyCalendarGrid(2026, 11);
+  assert.equal(dec2026.length, 35);
+  assert.equal(dec2026[0].iso, '2026-11-30');
+  assert.equal(dec2026[0].inCurrentMonth, false);
+  assert.equal(dec2026[1].iso, '2026-12-01');
+  assert.equal(dec2026[1].inCurrentMonth, true);
+  assert.equal(dec2026[31].iso, '2026-12-31');
+  assert.equal(dec2026[31].inCurrentMonth, true);
+});
+
+test('validateAppointmentInput and getNextPatientAppointment work accurately', () => {
+  assert.ok(
+    validateAppointmentInput({
+      patientId: '',
+      date: '2026-12-18',
+      time: '10:00',
+      durationMinutes: 60,
+    }),
+  );
+  assert.equal(
+    validateAppointmentInput({
+      patientId: 'pat-sofia',
+      date: '2026-12-18',
+      time: '10:30',
+      durationMinutes: 45,
+      notes: 'Evaluación rodilla',
+    }),
+    null,
+  );
+
+  const appts: Appointment[] = [
+    {
+      id: 'a1',
+      kinesiologistId: 'k1',
+      patientId: 'pat-sofia',
+      patientName: 'Sofía',
+      patientEmail: 's@test.cl',
+      date: '2026-12-19',
+      time: '11:00',
+      durationMinutes: 60,
+      sessionType: 'Sesión Kinésica',
+      modality: 'Consulta',
+      status: 'Cancelada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-10T10:00:00Z',
+    },
+    {
+      id: 'a2',
+      kinesiologistId: 'k1',
+      patientId: 'pat-sofia',
+      patientName: 'Sofía',
+      patientEmail: 's@test.cl',
+      date: '2026-12-21',
+      time: '09:30',
+      durationMinutes: 60,
+      sessionType: 'Reevaluación',
+      modality: 'Consulta',
+      status: 'Confirmada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-10T10:00:00Z',
+    },
+  ];
+  const next = getNextPatientAppointment(appts, 'pat-sofia', '2026-12-18');
+  assert.equal(next?.id, 'a2');
+});
+
+test('calculatePatientSessionMetrics computes 10-session cycle completed/pending and weekly progress accurately', () => {
+  // Reference date 2026-12-18 is Friday (week Mon 2026-12-14 .. Sun 2026-12-20)
+  const appts: Appointment[] = [
+    {
+      id: 'a-done',
+      kinesiologistId: 'k1',
+      patientId: 'pat-sofia',
+      patientName: 'Sofía',
+      patientEmail: 's@test.cl',
+      date: '2026-12-14',
+      time: '09:30',
+      durationMinutes: 60,
+      sessionType: 'Reevaluación',
+      modality: 'Consulta',
+      status: 'Realizada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-14T10:00:00Z',
+    },
+    {
+      id: 'a-today',
+      kinesiologistId: 'k1',
+      patientId: 'pat-sofia',
+      patientName: 'Sofía',
+      patientEmail: 's@test.cl',
+      date: '2026-12-18',
+      time: '11:00',
+      durationMinutes: 60,
+      sessionType: 'Sesión Kinésica',
+      modality: 'Consulta',
+      status: 'Confirmada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-14T10:00:00Z',
+    },
+    {
+      id: 'a-cancelled',
+      kinesiologistId: 'k1',
+      patientId: 'pat-sofia',
+      patientName: 'Sofía',
+      patientEmail: 's@test.cl',
+      date: '2026-12-19',
+      time: '10:00',
+      durationMinutes: 45,
+      sessionType: 'Control',
+      modality: 'Domicilio',
+      status: 'Cancelada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-14T10:00:00Z',
+    },
+  ];
+  const evolutions: ClinicalEvolution[] = [
+    {
+      id: 'evo-1',
+      patientId: 'pat-sofia',
+      kinesiologistId: 'k1',
+      date: '2026-11-28',
+      sessionNumber: 1,
+      painEva: 5,
+      mobilityNotes: 'Inicio',
+      treatmentPerformed: 'Movilidad',
+      createdAt: '2026-11-28T10:00:00Z',
+    },
+    {
+      id: 'evo-2',
+      patientId: 'pat-sofia',
+      kinesiologistId: 'k1',
+      date: '2026-12-05',
+      sessionNumber: 2,
+      painEva: 4,
+      mobilityNotes: 'Control',
+      treatmentPerformed: 'Fuerza',
+      createdAt: '2026-12-05T10:00:00Z',
+    },
+    {
+      id: 'evo-3',
+      patientId: 'pat-sofia',
+      kinesiologistId: 'k1',
+      date: '2026-12-12',
+      sessionNumber: 3,
+      painEva: 3,
+      mobilityNotes: 'Progresión',
+      treatmentPerformed: 'Carga unilateral',
+      createdAt: '2026-12-12T10:00:00Z',
+    },
+    {
+      id: 'evo-same-day-as-done',
+      patientId: 'pat-sofia',
+      kinesiologistId: 'k1',
+      date: '2026-12-14',
+      sessionNumber: 4,
+      painEva: 2,
+      mobilityNotes: 'Deduplicada con cita Realizada',
+      treatmentPerformed: 'Fuerza',
+      createdAt: '2026-12-14T10:00:00Z',
+    },
+  ];
+
+  // Plan of 10 sessions, 3 per week -> 4 completed, 6 pending, 1 de 3 this week
+  const metrics3 = calculatePatientSessionMetrics(appts, evolutions, 'pat-sofia', REF_DATE, 10, 3);
+  assert.equal(metrics3.planTotalSessions, 10);
+  assert.equal(metrics3.completedSessions, 4);
+  assert.equal(metrics3.pendingSessions, 6);
+  assert.equal(metrics3.weeklyCompletedSessions, 1);
+  assert.equal(metrics3.weeklyTargetSessions, 3);
+  assert.equal(metrics3.nextAppointment?.id, 'a-today');
+
+  // Intensive 5 sessions/week target -> 1 de 5 this week
+  const metrics5 = calculatePatientSessionMetrics(appts, evolutions, 'pat-sofia', REF_DATE, 10, 5);
+  assert.equal(metrics5.weeklyCompletedSessions, 1);
+  assert.equal(metrics5.weeklyTargetSessions, 5);
+});
+
+test('calculateBmi computes accurate IMC categories and rejects out-of-range values', () => {
+  assert.deepEqual(calculateBmi(50, 170), {
+    value: 17.3,
+    category: 'Bajo peso',
+    colorClass: 'text-[#B45309]',
+  });
+  assert.deepEqual(calculateBmi(61, 165), {
+    value: 22.4,
+    category: 'Normal',
+    colorClass: 'text-[#15803D]',
+  });
+  assert.deepEqual(calculateBmi(84, 176), {
+    value: 27.1,
+    category: 'Sobrepeso',
+    colorClass: 'text-[#B45309]',
+  });
+  assert.deepEqual(calculateBmi(98, 172), {
+    value: 33.1,
+    category: 'Obesidad',
+    colorClass: 'text-[#B91C1C]',
+  });
+  assert.equal(calculateBmi(undefined, 170), null);
+  assert.equal(calculateBmi(0, 170), null);
+  assert.equal(calculateBmi(70, 20), null);
+
+  assert.ok(
+    validatePatientInput({
+      fullName: 'Lucía Herrera',
+      documentId: '19.222.333-4',
+      birthDate: '1995-04-10',
+      healthInsurance: 'Fonasa',
+      patientEmail: 'lucia@test.com',
+      weightKg: 500, // invalid > 350
+      heightCm: 165,
+      diagnosis: 'Esguince tobillo',
+      goals: 'Retorno deportivo',
+      accessCode: 'LUC-1234',
+    }, REF_DATE),
+  );
+});
+
+test('Xiaomi body composition validators, descriptors, and delta summary work accurately', () => {
+  assert.equal(
+    validateBodyCompositionInput({
+      date: '2026-12-18',
+      weightKg: 61,
+      heightCm: 165,
+      fatFreeMassKg: 46.7,
+      bodyScore: 86,
+      bodyFatPercent: 23.4,
+      totalFatMassKg: 14.3,
+      visceralFatLevel: 5,
+      muscleMassKg: 44.2,
+      musclePercent: 72.5,
+      skeletalMuscleMassKg: 25.8,
+      proteinMassKg: 10.6,
+      proteinPercent: 17.4,
+      bodyWaterKg: 34.0,
+      bodyWaterPercent: 55.7,
+      boneMineralMassKg: 2.5,
+      boneMineralPercent: 4.1,
+    }),
+    null,
+  );
+  assert.ok(
+    validateBodyCompositionInput({
+      date: '2026-12-18',
+      weightKg: 61,
+      bodyScore: 120, // invalid > 100
+    }),
+  );
+  assert.ok(
+    validateBodyCompositionInput({
+      date: '2026-12-18',
+      weightKg: 61,
+      visceralFatLevel: 0, // invalid < 1
+    }),
+  );
+
+  assert.equal(describeVisceralFatLevel(6).label, 'Normal');
+  assert.equal(describeVisceralFatLevel(12).label, 'Elevado');
+  assert.equal(describeVisceralFatLevel(16).label, 'Alto');
+  assert.equal(describeBodyScore(86).label, 'Óptimo');
+  assert.equal(describeBodyScore(70).label, 'Adecuado');
+
+  const records: BodyCompositionRecord[] = [
+    {
+      id: 'bc-1',
+      patientId: 'pat-sofia',
+      kinesiologistId: 'k-1',
+      date: '2026-11-18',
+      weightKg: 62.4,
+      heightCm: 165,
+      bodyFatPercent: 25.2,
+      muscleMassKg: 43.1,
+      visceralFatLevel: 6,
+      createdAt: '2026-11-18T10:00:00Z',
+    },
+    {
+      id: 'bc-2',
+      patientId: 'pat-sofia',
+      kinesiologistId: 'k-1',
+      date: '2026-12-16',
+      weightKg: 61.0,
+      heightCm: 165,
+      bodyFatPercent: 23.4,
+      muscleMassKg: 44.2,
+      visceralFatLevel: 5,
+      createdAt: '2026-12-16T10:00:00Z',
+    },
+  ];
+  const summary = calculateBodyCompositionSummary(records);
+  assert.equal(summary.latest?.id, 'bc-2');
+  assert.equal(summary.weightDelta, -1.4);
+  assert.equal(summary.bodyFatDelta, -1.8);
+  assert.equal(summary.muscleMassDelta, 1.1);
+  assert.equal(summary.visceralFatDelta, -1);
+});
+
+test('validateEvolutionInput validates session exercises and therapies applied accurately', () => {
+  // Rejects empty session with neither therapies, exercises, nor treatment description
+  assert.ok(
+    validateEvolutionInput({
+      date: '2026-12-18',
+      sessionNumber: 4,
+      painEva: 2,
+      therapiesUsed: [],
+      exercisesPerformed: [],
+      mobilityNotes: '',
+      treatmentPerformed: '',
+    }),
+  );
+
+  // Rejects exercise with empty name
+  assert.ok(
+    validateEvolutionInput({
+      date: '2026-12-18',
+      sessionNumber: 4,
+      painEva: 2,
+      exercisesPerformed: [{ name: '' }],
+      mobilityNotes: '',
+      treatmentPerformed: '',
+    }),
+  );
+
+  // Accepts structured session with therapies and exercises even without free-text notes
+  assert.equal(
+    validateEvolutionInput({
+      date: '2026-12-18',
+      sessionNumber: 4,
+      painEva: 2,
+      therapiesUsed: ['Terapia manual / Movilización articular', 'Ejercicio terapéutico'],
+      exercisesPerformed: [
+        { name: 'Prensa unilateral controlada', sets: '4', reps: '10 reps', load: '35 kg' },
+      ],
+      mobilityNotes: 'Buena tolerancia a la carga.',
+      treatmentPerformed: '',
+      nextPlan: 'Progresar a 40 kg',
+    }),
+    null,
+  );
+});
+
+test('exercise calendar blocks scheduled kine session dates and toggles open dates accurately', () => {
+  const appts: Appointment[] = [
+    {
+      id: 'a-confirmed',
+      kinesiologistId: 'k1',
+      patientId: 'pat-sofia',
+      patientName: 'Sofía',
+      patientEmail: 'sofia@test.cl',
+      date: '2026-12-18',
+      time: '09:30',
+      durationMinutes: 60,
+      sessionType: 'Sesión Kinésica',
+      modality: 'Consulta',
+      status: 'Confirmada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-10T10:00:00Z',
+    },
+    {
+      id: 'a-pending',
+      kinesiologistId: 'k1',
+      patientId: 'pat-sofia',
+      patientName: 'Sofía',
+      patientEmail: 'sofia@test.cl',
+      date: '2026-12-22',
+      time: '11:00',
+      durationMinutes: 60,
+      sessionType: 'Control',
+      modality: 'Consulta',
+      status: 'Pendiente',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-10T10:00:00Z',
+    },
+    {
+      id: 'a-cancelled',
+      kinesiologistId: 'k1',
+      patientId: 'pat-sofia',
+      patientName: 'Sofía',
+      patientEmail: 'sofia@test.cl',
+      date: '2026-12-19',
+      time: '10:00',
+      durationMinutes: 60,
+      sessionType: 'Sesión Kinésica',
+      modality: 'Consulta',
+      status: 'Cancelada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-10T10:00:00Z',
+    },
+    {
+      id: 'a-other-patient',
+      kinesiologistId: 'k1',
+      patientId: 'pat-martin',
+      patientName: 'Martín',
+      patientEmail: 'martin@test.cl',
+      date: '2026-12-20',
+      time: '10:00',
+      durationMinutes: 45,
+      sessionType: 'Sesión Kinésica',
+      modality: 'Domicilio',
+      status: 'Confirmada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-10T10:00:00Z',
+    },
+  ];
+
+  const blockedMap = getBlockedSessionDatesForPatient(appts, 'pat-sofia');
+  const blockedSet = new Set(blockedMap.keys());
+
+  assert.equal(blockedSet.has('2026-12-18'), true);
+  assert.equal(blockedSet.has('2026-12-22'), true);
+  // Cancelled appointments and other patients' appointments must NOT block Sofía
+  assert.equal(blockedSet.has('2026-12-19'), false);
+  assert.equal(blockedSet.has('2026-12-20'), false);
+
+  // Attempting to schedule on a blocked session day returns blocked: true and leaves dates unchanged
+  const blockedAttempt = toggleExerciseScheduledDate(['2026-12-19'], '2026-12-18', blockedSet);
+  assert.equal(blockedAttempt.blocked, true);
+  assert.equal(blockedAttempt.changed, false);
+  assert.deepEqual(blockedAttempt.dates, ['2026-12-19']);
+
+  // Scheduling on an open day adds it sorted
+  const added = toggleExerciseScheduledDate(['2026-12-21'], '2026-12-19', blockedSet);
+  assert.equal(added.blocked, false);
+  assert.equal(added.changed, true);
+  assert.deepEqual(added.dates, ['2026-12-19', '2026-12-21']);
+
+  // Toggling an already scheduled day removes it
+  const removed = toggleExerciseScheduledDate(added.dates, '2026-12-19', blockedSet);
+  assert.equal(removed.blocked, false);
+  assert.equal(removed.changed, true);
+  assert.deepEqual(removed.dates, ['2026-12-21']);
+
+  // sanitizeScheduledDates strips invalid dates, duplicates, and blocked session days
+  assert.deepEqual(
+    sanitizeScheduledDates(['2026-12-21', '2026-12-18', 'invalid', '2026-12-19', '2026-12-21'], blockedSet),
+    ['2026-12-19', '2026-12-21'],
+  );
+});

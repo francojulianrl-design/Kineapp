@@ -1,0 +1,8 @@
+{
+  "name": "KineAxis — Plataforma Clínica de Kinesiología y App Paciente",
+  "description": "Sistema conectado para kinesiólogos y pacientes: base de datos clínica, evaluaciones, evoluciones, planes de ejercicios en casa o gimnasio, gráficos de progreso y recordatorios diarios.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

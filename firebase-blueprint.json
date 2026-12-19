@@ -1,0 +1,701 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account metadata isolated per owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["kinesiologist", "patient"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "Patient": {
+      "title": "Patient",
+      "description": "Clinical patient record owned by a kinesiologist and linked to a patient account.",
+      "type": "object",
+      "properties": {
+        "kinesiologistId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kinesiologistName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "patientUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "patientEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "documentId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40
+        },
+        "birthDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "age": {
+          "type": "number"
+        },
+        "healthInsurance": {
+          "type": "string",
+          "enum": ["Fonasa", "Isapre", "Particular"]
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "weightKg": {
+          "type": "number",
+          "description": "Peso corporal del paciente en kilogramos (1 a 350 kg)."
+        },
+        "heightCm": {
+          "type": "number",
+          "description": "Estatura del paciente en centímetros (30 a 250 cm)."
+        },
+        "diagnosis": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["Aguda", "Subaguda", "Readaptación", "Alta"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Activo", "Seguimiento", "Alta"]
+        },
+        "goals": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "planTotalSessions": {
+          "type": "number",
+          "description": "Total de sesiones del plan kinésico (en Chile por defecto 10 sesiones por orden médica)."
+        },
+        "weeklyTargetSessions": {
+          "type": "number",
+          "description": "Frecuencia semanal objetivo de sesiones kinésicas (ej. 3 o 5 sesiones por semana)."
+        },
+        "accessCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "kinesiologistId",
+        "kinesiologistName",
+        "patientEmail",
+        "fullName",
+        "documentId",
+        "birthDate",
+        "age",
+        "healthInsurance",
+        "diagnosis",
+        "phase",
+        "status",
+        "goals",
+        "accessCode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PrescribedExercise": {
+      "title": "PrescribedExercise",
+      "description": "Home or gym exercise prescribed by the kinesiologist for a specific patient.",
+      "type": "object",
+      "properties": {
+        "patientId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kinesiologistId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "location": {
+          "type": "string",
+          "enum": ["Casa", "Gimnasio", "Ambos"]
+        },
+        "category": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "sets": {
+          "type": "number"
+        },
+        "reps": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "restSeconds": {
+          "type": "number"
+        },
+        "load": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "frequency": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "tips": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 600
+        },
+        "caution": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "scheduledDates": {
+          "type": "array",
+          "description": "Fechas ISO (AAAA-MM-DD) agendadas para ejecutar el ejercicio en casa o gimnasio (excluye días con sesión kinésica)."
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "patientId",
+        "kinesiologistId",
+        "title",
+        "location",
+        "category",
+        "sets",
+        "reps",
+        "restSeconds",
+        "frequency",
+        "tips",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClinicalEvolution": {
+      "title": "ClinicalEvolution",
+      "description": "Session-by-session kinesiologist evolution note for a patient.",
+      "type": "object",
+      "properties": {
+        "patientId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kinesiologistId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "sessionNumber": {
+          "type": "number"
+        },
+        "modality": {
+          "type": "string",
+          "enum": ["Consulta", "Domicilio", "Online"]
+        },
+        "painEva": {
+          "type": "number"
+        },
+        "therapiesUsed": {
+          "type": "array",
+          "description": "Lista de terapias físicas o modalidades aplicadas en la sesión (ej. terapia manual, TENS, punción seca)."
+        },
+        "exercisesPerformed": {
+          "type": "array",
+          "description": "Ejercicios realizados durante la sesión con series, repeticiones, carga y observaciones."
+        },
+        "mobilityNotes": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "treatmentPerformed": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "nextPlan": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "patientId",
+        "kinesiologistId",
+        "date",
+        "sessionNumber",
+        "painEva",
+        "mobilityNotes",
+        "treatmentPerformed",
+        "createdAt"
+      ]
+    },
+    "ClinicalEvaluation": {
+      "title": "ClinicalEvaluation",
+      "description": "Structured initial, follow-up, or discharge clinical evaluation.",
+      "type": "object",
+      "properties": {
+        "patientId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kinesiologistId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["Inicial", "Reevaluación", "Alta"]
+        },
+        "painRestEva": {
+          "type": "number"
+        },
+        "painMovementEva": {
+          "type": "number"
+        },
+        "romDegrees": {
+          "type": "number"
+        },
+        "romJointLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "strengthDaniels": {
+          "type": "number"
+        },
+        "functionalTestName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "functionalScore": {
+          "type": "number"
+        },
+        "clinicalSummary": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 800
+        },
+        "anamnesis": {
+          "type": "object",
+          "description": "Diagnóstico médico, motivo de consulta, anamnesis próxima y remota."
+        },
+        "painAssessment": {
+          "type": "object",
+          "description": "EVA peor momento, localización/irradiación, carácter, comportamiento 24h y moduladores."
+        },
+        "physicalExam": {
+          "type": "object",
+          "description": "Signos vitales, inspección y palpación clínica."
+        },
+        "neuroMsk": {
+          "type": "object",
+          "description": "ROM goniometría multi-articulación (romEntries), fuerza muscular multi-músculo Daniels/MRC (strengthEntries), flexibilidad, evaluación neurológica, pruebas especiales y marcha/control motor."
+        },
+        "bodyComposition": {
+          "type": "object",
+          "description": "Composición corporal (báscula Xiaomi): peso y estructura general, grasa, músculo y proteínas, hidratación y hueso."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "patientId",
+        "kinesiologistId",
+        "date",
+        "type",
+        "painRestEva",
+        "painMovementEva",
+        "romDegrees",
+        "romJointLabel",
+        "strengthDaniels",
+        "functionalTestName",
+        "functionalScore",
+        "clinicalSummary",
+        "createdAt"
+      ]
+    },
+    "WorkoutLog": {
+      "title": "WorkoutLog",
+      "description": "Completed exercise log submitted by the patient or recorded by the kinesiologist.",
+      "type": "object",
+      "properties": {
+        "patientId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "exerciseId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "exerciseTitle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "authorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "location": {
+          "type": "string",
+          "enum": ["Casa", "Gimnasio"]
+        },
+        "painEva": {
+          "type": "number"
+        },
+        "rpe": {
+          "type": "number"
+        },
+        "completedSets": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "patientId",
+        "exerciseId",
+        "exerciseTitle",
+        "authorUid",
+        "date",
+        "location",
+        "painEva",
+        "rpe",
+        "completedSets",
+        "createdAt"
+      ]
+    },
+    "DailyReminder": {
+      "title": "DailyReminder",
+      "description": "Daily exercise reminder schedule synchronized between kinesiologist and patient.",
+      "type": "object",
+      "properties": {
+        "patientId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "time": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+        },
+        "days": {
+          "type": "array"
+        },
+        "location": {
+          "type": "string",
+          "enum": ["Casa", "Gimnasio", "Ambos"]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "patientId",
+        "createdByUid",
+        "title",
+        "time",
+        "days",
+        "location",
+        "enabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "Scheduled clinical appointment visible in the kinesiologist monthly calendar and patient app.",
+      "type": "object",
+      "properties": {
+        "kinesiologistId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "patientId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "patientName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "patientEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "time": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+        },
+        "durationMinutes": {
+          "type": "number"
+        },
+        "sessionType": {
+          "type": "string",
+          "enum": ["Evaluación", "Sesión Kinésica", "Reevaluación", "Control"]
+        },
+        "modality": {
+          "type": "string",
+          "enum": ["Consulta", "Domicilio", "Online"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Confirmada", "Pendiente", "Realizada", "Cancelada"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "kinesiologistId",
+        "patientId",
+        "patientName",
+        "patientEmail",
+        "date",
+        "time",
+        "durationMinutes",
+        "sessionType",
+        "modality",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BodyCompositionRecord": {
+      "title": "BodyCompositionRecord",
+      "description": "Bioimpedance body composition record (Xiaomi scale metrics) linked to a patient.",
+      "type": "object",
+      "properties": {
+        "patientId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kinesiologistId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "weightKg": { "type": "number" },
+        "heightCm": { "type": "number" },
+        "fatFreeMassKg": { "type": "number" },
+        "bodyScore": { "type": "number" },
+        "bodyFatPercent": { "type": "number" },
+        "totalFatMassKg": { "type": "number" },
+        "visceralFatLevel": { "type": "number" },
+        "muscleMassKg": { "type": "number" },
+        "musclePercent": { "type": "number" },
+        "skeletalMuscleMassKg": { "type": "number" },
+        "proteinMassKg": { "type": "number" },
+        "proteinPercent": { "type": "number" },
+        "bodyWaterKg": { "type": "number" },
+        "bodyWaterPercent": { "type": "number" },
+        "boneMineralMassKg": { "type": "number" },
+        "boneMineralPercent": { "type": "number" },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "patientId",
+        "kinesiologistId",
+        "date",
+        "weightKg",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile isolated to owner or admin."
+    },
+    "/patients/{patientId}": {
+      "schema": { "$ref": "#/entities/Patient" },
+      "description": "Master patient clinical dossier owned by a kinesiologist and accessible by the linked patient."
+    },
+    "/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/Appointment" },
+      "description": "Monthly calendar appointments owned by a kinesiologist and readable by the linked patient."
+    },
+    "/patients/{patientId}/exercises/{exerciseId}": {
+      "schema": { "$ref": "#/entities/PrescribedExercise" },
+      "description": "Prescribed home and gym exercises with clinical tips."
+    },
+    "/patients/{patientId}/evolutions/{evolutionId}": {
+      "schema": { "$ref": "#/entities/ClinicalEvolution" },
+      "description": "Session-by-session clinical evolutions authored by the kinesiologist."
+    },
+    "/patients/{patientId}/evaluations/{evaluationId}": {
+      "schema": { "$ref": "#/entities/ClinicalEvaluation" },
+      "description": "Structured clinical evaluations with EVA, ROM, Daniels strength, and functional scores."
+    },
+    "/patients/{patientId}/bodyCompositions/{recordId}": {
+      "schema": { "$ref": "#/entities/BodyCompositionRecord" },
+      "description": "Bioimpedance body composition assessments (Xiaomi scale) for a patient."
+    },
+    "/patients/{patientId}/workoutLogs/{logId}": {
+      "schema": { "$ref": "#/entities/WorkoutLog" },
+      "description": "Patient exercise completion and post-workout EVA/RPE feedback logs."
+    },
+    "/patients/{patientId}/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/DailyReminder" },
+      "description": "Daily exercise reminders for home and gym adherence."
+    }
+  }
+}
