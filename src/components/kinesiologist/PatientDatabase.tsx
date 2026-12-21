@@ -535,14 +535,14 @@ export function PatientDatabase({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label htmlFor="np-email" className="block text-xs font-medium text-slate-700 mb-1">
-                        Correo del paciente (para vincular cuenta)
+                        Correo del paciente (opcional)
                       </label>
                       <input
                         id="np-email"
                         type="email"
                         value={patientEmail}
                         onChange={(e) => setPatientEmail(e.target.value)}
-                        placeholder="paciente@correo.com"
+                        placeholder="Opcional — si no tiene, entra con RUT y Código"
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
                       />
                     </div>

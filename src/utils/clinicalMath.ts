@@ -1,19 +1,30 @@
 import type {
   AnatomicalZoneId,
+  AppRole,
   Appointment,
   BodyCompositionRecord,
   ClinicalEvaluation,
   ClinicalEvolution,
+  DailyCheckIn,
+  DataMode,
   DayShort,
   DailyReminder,
   EvaluationAnamnesis,
   EvaluationBodyComposition,
   HealthInsurance,
+  JumpAssessmentRecord,
+  JumpProtocolArms,
+  JumpProtocolData,
+  JumpProtocolId,
+  JumpProtocolModality,
+  JumpProtocolStance,
+  JumpSeriesData,
   PainCharacter,
   Patient,
   PatientSex,
   PrescribedExercise,
   SelectableZoneId,
+  WellnessScores,
   WorkoutLog,
 } from '../types/clinical';
 
@@ -657,6 +668,7 @@ export function validateExerciseInput(input: {
 export function validateEvolutionInput(input: {
   date: string;
   sessionNumber: number;
+  workDurationMinutes?: number;
   painEva: number;
   therapiesUsed?: string[];
   exercisesPerformed?: Array<{
@@ -675,6 +687,14 @@ export function validateEvolutionInput(input: {
   }
   if (!Number.isFinite(input.sessionNumber) || input.sessionNumber < 1 || input.sessionNumber > 500) {
     return 'El número de sesión debe estar entre 1 y 500.';
+  }
+  if (
+    input.workDurationMinutes !== undefined &&
+    (!Number.isFinite(input.workDurationMinutes) ||
+      input.workDurationMinutes < 5 ||
+      input.workDurationMinutes > 240)
+  ) {
+    return 'El tiempo de trabajo debe estar entre 5 y 240 minutos.';
   }
   if (!Number.isFinite(input.painEva) || input.painEva < 0 || input.painEva > 10) {
     return 'El dolor EVA debe estar entre 0 y 10.';
@@ -709,9 +729,10 @@ export function validateEvolutionInput(input: {
   const hasIntervention =
     therapies.length > 0 ||
     exercises.length > 0 ||
-    input.treatmentPerformed.trim().length >= 2;
+    input.treatmentPerformed.trim().length >= 2 ||
+    (input.workDurationMinutes !== undefined && input.workDurationMinutes >= 5);
   if (!hasIntervention) {
-    return 'Registra al menos una terapia utilizada, un ejercicio realizado o un detalle de la sesión.';
+    return 'Registra el tiempo de trabajo, una terapia utilizada, un ejercicio realizado o un detalle de la sesión.';
   }
   return null;
 }
@@ -1197,21 +1218,34 @@ export function toggleExerciseScheduledDate(
 }
 
 export const SELECTABLE_ZONES: readonly { id: SelectableZoneId; label: string }[] = [
+  { id: 'cabeza', label: 'Cabeza' },
   { id: 'cervical', label: 'Columna cervical' },
+  { id: 'espalda-alta', label: 'Zona torácica / Dorsal' },
+  { id: 'lumbar', label: 'Columna lumbar' },
   { id: 'hombro-der', label: 'Hombro derecho' },
   { id: 'hombro-izq', label: 'Hombro izquierdo' },
-  { id: 'espalda-alta', label: 'Espalda alta / Dorsal' },
-  { id: 'lumbar', label: 'Columna lumbar' },
+  { id: 'brazo-der', label: 'Brazo derecho' },
+  { id: 'brazo-izq', label: 'Brazo izquierdo' },
   { id: 'codo-der', label: 'Codo derecho' },
   { id: 'codo-izq', label: 'Codo izquierdo' },
+  { id: 'antebrazo-der', label: 'Antebrazo derecho' },
+  { id: 'antebrazo-izq', label: 'Antebrazo izquierdo' },
   { id: 'muneca-der', label: 'Muñeca derecha' },
   { id: 'muneca-izq', label: 'Muñeca izquierda' },
+  { id: 'mano-der', label: 'Mano derecha' },
+  { id: 'mano-izq', label: 'Mano izquierda' },
   { id: 'cadera-der', label: 'Cadera derecha' },
   { id: 'cadera-izq', label: 'Cadera izquierda' },
+  { id: 'muslo-der', label: 'Muslo derecho' },
+  { id: 'muslo-izq', label: 'Muslo izquierdo' },
   { id: 'rodilla-der', label: 'Rodilla derecha' },
   { id: 'rodilla-izq', label: 'Rodilla izquierda' },
+  { id: 'pantorrilla-der', label: 'Pantorrilla derecha' },
+  { id: 'pantorrilla-izq', label: 'Pantorrilla izquierda' },
   { id: 'tobillo-der', label: 'Tobillo derecho' },
   { id: 'tobillo-izq', label: 'Tobillo izquierdo' },
+  { id: 'pie-der', label: 'Pie derecho' },
+  { id: 'pie-izq', label: 'Pie izquierdo' },
 ];
 
 export const VALID_SELECTABLE_ZONE_IDS: readonly SelectableZoneId[] = SELECTABLE_ZONES.map((z) => z.id);
@@ -1231,12 +1265,24 @@ export function expandAnatomicalZoneToSelectable(zoneId: AnatomicalZoneId): Sele
   switch (zoneId) {
     case 'hombro-bilateral':
       return ['hombro-der', 'hombro-izq'];
+    case 'brazo-bilateral':
+      return ['brazo-der', 'brazo-izq'];
+    case 'antebrazo-bilateral':
+      return ['antebrazo-der', 'antebrazo-izq'];
+    case 'mano-bilateral':
+      return ['mano-der', 'mano-izq'];
     case 'cadera-bilateral':
       return ['cadera-der', 'cadera-izq'];
+    case 'muslo-bilateral':
+      return ['muslo-der', 'muslo-izq'];
     case 'rodilla-bilateral':
       return ['rodilla-der', 'rodilla-izq'];
+    case 'pantorrilla-bilateral':
+      return ['pantorrilla-der', 'pantorrilla-izq'];
     case 'tobillo-bilateral':
       return ['tobillo-der', 'tobillo-izq'];
+    case 'pie-bilateral':
+      return ['pie-der', 'pie-izq'];
     default:
       return [zoneId];
   }
@@ -1337,7 +1383,10 @@ export function detectTreatmentZone(
 ): TreatmentZoneInfo {
   const combined = normalizeForMatch([affectedArea ?? '', diagnosis, romJointLabel ?? ''].join(' '));
 
-  const isBilateral = /\bbilateral\b|\bamb[oa]s\b|\brodillas\b|\bhombros\b|\btobillos\b|\bcaderas\b/.test(combined);
+  const isBilateral =
+    /\bbilateral\b|\bamb[oa]s\b|\brodillas\b|\bhombros\b|\btobillos\b|\bcaderas\b|\bmuslos\b|\bpantorrillas\b|\bpies\b|\bmanos\b|\bbrazos\b|\bantebrazos\b/.test(
+      combined,
+    );
   const isLeft = /\bizquierd[oa]?\b|\bizq\b/.test(combined);
   const isRight = /\bderech[oa]?\b|\bder\b/.test(combined);
 
@@ -1348,6 +1397,10 @@ export function detectTreatmentZone(
     return defaultSide;
   };
 
+  if (/cabeza|craneo|cefalea|atm|temporomandibular|mandibul|vestibular|vertigo/.test(combined)) {
+    return { zoneId: 'cabeza', label: 'Cabeza' };
+  }
+
   if (/cervical|cuello|torticolis|latigazo/.test(combined)) {
     return { zoneId: 'cervical', label: 'Columna cervical' };
   }
@@ -1356,16 +1409,32 @@ export function detectTreatmentZone(
     return { zoneId: 'lumbar', label: 'Columna lumbar' };
   }
 
-  if (/dorsal|toracic|escapul|espalda alta|cifosis/.test(combined)) {
-    return { zoneId: 'espalda-alta', label: 'Espalda alta / Dorsal' };
+  if (/dorsal|toracic|torax|escapul|espalda alta|cifosis|costilla/.test(combined)) {
+    return { zoneId: 'espalda-alta', label: 'Zona torácica / Dorsal' };
   }
 
-  if (/rodilla|lca|ligamento cruzado|menisc|rotul|patel|cuadriceps|condromalacia/.test(combined)) {
+  if (/rodilla|lca|ligamento cruzado|menisc|rotul|patel|condromalacia/.test(combined)) {
     const side = pickSide('der');
     if (side === 'bilateral') return { zoneId: 'rodilla-bilateral', label: 'Ambas rodillas' };
     return side === 'izq'
       ? { zoneId: 'rodilla-izq', label: 'Rodilla izquierda' }
       : { zoneId: 'rodilla-der', label: 'Rodilla derecha' };
+  }
+
+  if (/muslo|isquiotibial|cuadriceps|aductor|femur|femoral|sartorio/.test(combined)) {
+    const side = pickSide('der');
+    if (side === 'bilateral') return { zoneId: 'muslo-bilateral', label: 'Ambos muslos' };
+    return side === 'izq'
+      ? { zoneId: 'muslo-izq', label: 'Muslo izquierdo' }
+      : { zoneId: 'muslo-der', label: 'Muslo derecho' };
+  }
+
+  if (/pantorrilla|gemelo|soleo|gastrocnemio|tibia|periostitis|shin splint/.test(combined)) {
+    const side = pickSide('der');
+    if (side === 'bilateral') return { zoneId: 'pantorrilla-bilateral', label: 'Ambas pantorrillas' };
+    return side === 'izq'
+      ? { zoneId: 'pantorrilla-izq', label: 'Pantorrilla izquierda' }
+      : { zoneId: 'pantorrilla-der', label: 'Pantorrilla derecha' };
   }
 
   if (/hombro|manguito|supraespinoso|subacromial|clavicula|glenohumeral|deltoides/.test(combined)) {
@@ -1376,12 +1445,36 @@ export function detectTreatmentZone(
       : { zoneId: 'hombro-der', label: 'Hombro derecho' };
   }
 
-  if (/tobillo|pie|esguince|lpaa|aquil|plantar|fascitis|perone|talocrural/.test(combined)) {
+  if (/antebrazo|radio|cubito|pronador|supinador/.test(combined)) {
+    const side = pickSide('der');
+    if (side === 'bilateral') return { zoneId: 'antebrazo-bilateral', label: 'Ambos antebrazos' };
+    return side === 'izq'
+      ? { zoneId: 'antebrazo-izq', label: 'Antebrazo izquierdo' }
+      : { zoneId: 'antebrazo-der', label: 'Antebrazo derecho' };
+  }
+
+  if (/brazo|biceps|triceps|humero|braquial/.test(combined)) {
+    const side = pickSide('der');
+    if (side === 'bilateral') return { zoneId: 'brazo-bilateral', label: 'Ambos brazos' };
+    return side === 'izq'
+      ? { zoneId: 'brazo-izq', label: 'Brazo izquierdo' }
+      : { zoneId: 'brazo-der', label: 'Brazo derecho' };
+  }
+
+  if (/tobillo|esguince|lpaa|aquil|perone|talocrural/.test(combined)) {
     const side = pickSide('der');
     if (side === 'bilateral') return { zoneId: 'tobillo-bilateral', label: 'Ambos tobillos' };
     return side === 'izq'
       ? { zoneId: 'tobillo-izq', label: 'Tobillo izquierdo' }
       : { zoneId: 'tobillo-der', label: 'Tobillo derecho' };
+  }
+
+  if (/pie\b|pies\b|plantar|fascitis|metatarso|talon|espolon|hallux/.test(combined)) {
+    const side = pickSide('der');
+    if (side === 'bilateral') return { zoneId: 'pie-bilateral', label: 'Ambos pies' };
+    return side === 'izq'
+      ? { zoneId: 'pie-izq', label: 'Pie izquierdo' }
+      : { zoneId: 'pie-der', label: 'Pie derecho' };
   }
 
   if (/cadera|gluteo|trocanter|pubalgia|inguinal|coxofemoral|piriforme/.test(combined)) {
@@ -1399,7 +1492,15 @@ export function detectTreatmentZone(
       : { zoneId: 'codo-der', label: 'Codo derecho' };
   }
 
-  if (/muneca|mano|tunel carpiano|carpo|dedo|pulgar/.test(combined)) {
+  if (/mano\b|manos\b|dedo|pulgar|palma|metacarpo/.test(combined)) {
+    const side = pickSide('der');
+    if (side === 'bilateral') return { zoneId: 'mano-bilateral', label: 'Ambas manos' };
+    return side === 'izq'
+      ? { zoneId: 'mano-izq', label: 'Mano izquierda' }
+      : { zoneId: 'mano-der', label: 'Mano derecha' };
+  }
+
+  if (/muneca|tunel carpiano|carpo/.test(combined)) {
     const side = pickSide('der');
     return side === 'izq'
       ? { zoneId: 'muneca-izq', label: 'Muñeca izquierda' }
@@ -1604,6 +1705,1309 @@ export function buildPatientDiagnosisSyncPatch(evaluation: {
   return patch;
 }
 
+export const KINESIOLOGIST_EMAILS = ['francojulianrl@gmail.com'] as const;
 
+export function normalizeEmailAddress(email: string | null | undefined): string {
+  return (email ?? '').trim().toLowerCase();
+}
 
+export function isKinesiologistEmail(email: string | null | undefined): boolean {
+  const normalized = normalizeEmailAddress(email);
+  if (!normalized) return false;
+  return (KINESIOLOGIST_EMAILS as readonly string[]).includes(normalized);
+}
+
+/**
+ * Automatically detects the user's application role from their authenticated Google email:
+ * the kinesiologist account enters the Kinesiologist portal; any other email enters the Patient App.
+ */
+export function resolveRoleForAuthenticatedEmail(email: string | null | undefined): AppRole {
+  return isKinesiologistEmail(email) ? 'kinesiologist' : 'patient';
+}
+
+/**
+ * Determines whether the active session is allowed to toggle between Kinesiologist and Patient views.
+ * Only true for the authenticated kinesiologist account (patients stay in the Patient App).
+ */
+export function canUserSwitchRole(mode: DataMode, email: string | null | undefined): boolean {
+  if (mode !== 'cloud') return false;
+  return isKinesiologistEmail(email);
+}
+
+// =============================================================================
+// Daily Wellness (Hooper / McLean 5-25), Borg CR-10 RPE (1-10) & Hydration
+// =============================================================================
+
+export interface WellnessDimensionMeta {
+  key: keyof WellnessScores;
+  label: string;
+  shortLabel: string;
+  lowLabel: string;
+  highLabel: string;
+  levels: readonly [string, string, string, string, string];
+}
+
+export const WELLNESS_DIMENSIONS: readonly WellnessDimensionMeta[] = [
+  {
+    key: 'sleep',
+    label: 'Calidad del sueño',
+    shortLabel: 'Sueño',
+    lowLabel: 'Muy mal',
+    highLabel: 'Reparador',
+    levels: ['Insomnio', 'Malo', 'Regular', 'Bueno', 'Reparador'],
+  },
+  {
+    key: 'fatigue',
+    label: 'Nivel de energía',
+    shortLabel: 'Energía',
+    lowLabel: 'Agotado',
+    highLabel: 'Con energía',
+    levels: ['Agotado', 'Cansado', 'Normal', 'Activo', 'Full energía'],
+  },
+  {
+    key: 'soreness',
+    label: 'Estado muscular',
+    shortLabel: 'Músculos',
+    lowLabel: 'Muy adolorido',
+    highLabel: 'Sin molestias',
+    levels: ['Muy tenso', 'Adolorido', 'Leve carga', 'Bien', 'Suelto'],
+  },
+  {
+    key: 'stress',
+    label: 'Nivel de calma',
+    shortLabel: 'Estrés',
+    lowLabel: 'Muy estresado',
+    highLabel: 'Relajado',
+    levels: ['Muy alto', 'Estresado', 'Moderado', 'Tranquilo', 'Relajado'],
+  },
+  {
+    key: 'mood',
+    label: 'Estado de ánimo',
+    shortLabel: 'Ánimo',
+    lowLabel: 'Bajo',
+    highLabel: 'Excelente',
+    levels: ['Muy bajo', 'Decaído', 'Neutro', 'Positivo', 'Excelente'],
+  },
+] as const;
+
+export interface RpeLevelMeta {
+  value: number;
+  label: string;
+  shortLabel: string;
+  zone: string;
+  tone: 'teal' | 'sky' | 'amber' | 'rose';
+}
+
+export const RPE_SCALE_OPTIONS: readonly RpeLevelMeta[] = [
+  { value: 1, label: 'Reposo activo', shortLabel: 'Muy suave', zone: 'Recuperación', tone: 'sky' },
+  { value: 2, label: 'Muy suave', shortLabel: 'Muy suave', zone: 'Recuperación', tone: 'sky' },
+  { value: 3, label: 'Suave', shortLabel: 'Suave', zone: 'Ligero', tone: 'teal' },
+  { value: 4, label: 'Algo moderado', shortLabel: 'Suave+', zone: 'Ligero', tone: 'teal' },
+  { value: 5, label: 'Moderado', shortLabel: 'Moderado', zone: 'Moderado', tone: 'teal' },
+  { value: 6, label: 'Moderado alto', shortLabel: 'Moderado+', zone: 'Moderado', tone: 'amber' },
+  { value: 7, label: 'Exigente', shortLabel: 'Intenso', zone: 'Exigente', tone: 'amber' },
+  { value: 8, label: 'Muy exigente', shortLabel: 'Muy intenso', zone: 'Exigente', tone: 'amber' },
+  { value: 9, label: 'Casi máximo', shortLabel: 'Casi máx.', zone: 'Máximo', tone: 'rose' },
+  { value: 10, label: 'Esfuerzo máximo', shortLabel: 'Máximo', zone: 'Máximo', tone: 'rose' },
+] as const;
+
+export const DEFAULT_WATER_GOAL_ML = 2500;
+
+/**
+ * Estimates daily hydration goal in ml (~35 ml/kg rounded to nearest 250 ml, clamped 1750..4000).
+ * Falls back to 2500 ml when weight is not recorded.
+ */
+export function calculateWaterGoalMl(weightKg?: number): number {
+  if (typeof weightKg !== 'number' || !Number.isFinite(weightKg) || weightKg < 30 || weightKg > 250) {
+    return DEFAULT_WATER_GOAL_ML;
+  }
+  const raw = weightKg * 35;
+  const rounded = Math.round(raw / 250) * 250;
+  return Math.max(1750, Math.min(4000, rounded));
+}
+
+export function calculateWellnessTotal(scores: WellnessScores): number {
+  return scores.sleep + scores.fatigue + scores.soreness + scores.stress + scores.mood;
+}
+
+export function describeWellnessStatus(total: number): {
+  label: 'Óptimo' | 'Moderado' | 'Fatiga';
+  detail: string;
+  tone: 'emerald' | 'amber' | 'rose';
+} {
+  if (total >= 20) {
+    return {
+      label: 'Óptimo',
+      detail: 'Buena recuperación y predisposición para entrenar.',
+      tone: 'emerald',
+    };
+  }
+  if (total >= 15) {
+    return {
+      label: 'Moderado',
+      detail: 'Recuperación intermedia; regula intensidad según sensaciones.',
+      tone: 'amber',
+    };
+  }
+  return {
+    label: 'Fatiga',
+    detail: 'Señal de cansancio o carga alta; prioriza técnica y descanso.',
+    tone: 'rose',
+  };
+}
+
+export function describeRpeLevel(rpe: number): RpeLevelMeta {
+  const clamped = Math.max(1, Math.min(10, Math.round(rpe)));
+  return RPE_SCALE_OPTIONS[clamped - 1];
+}
+
+export function describeHydrationStatus(
+  waterMl: number,
+  goalMl: number,
+): {
+  percent: number;
+  label: 'Óptima' | 'En progreso' | 'Baja';
+  tone: 'emerald' | 'sky' | 'amber';
+} {
+  const safeGoal = Math.max(1000, goalMl || DEFAULT_WATER_GOAL_ML);
+  const safeWater = Math.max(0, waterMl || 0);
+  const percent = Math.min(100, Math.round((safeWater / safeGoal) * 100));
+  if (percent >= 85) {
+    return { percent, label: 'Óptima', tone: 'emerald' };
+  }
+  if (percent >= 45) {
+    return { percent, label: 'En progreso', tone: 'sky' };
+  }
+  return { percent, label: 'Baja', tone: 'amber' };
+}
+
+export function formatLitersEs(ml: number): string {
+  const liters = Math.max(0, ml) / 1000;
+  if (Number.isInteger(liters)) return `${liters} L`;
+  return `${Number(liters.toFixed(2)).toString().replace('.', ',')} L`;
+}
+
+export function validateDailyCheckInInput(input: {
+  date: string;
+  wellness?: WellnessScores;
+  rpe?: number;
+  waterMl: number;
+  waterGoalMl: number;
+}): string | null {
+  if (!BLUEPRINT_LIMITS.datePattern.test(input.date)) {
+    return 'La fecha del registro diario debe tener formato AAAA-MM-DD.';
+  }
+  if (input.wellness) {
+    const keys: Array<keyof WellnessScores> = ['sleep', 'fatigue', 'soreness', 'stress', 'mood'];
+    for (const k of keys) {
+      const v = input.wellness[k];
+      if (!Number.isFinite(v) || v < 1 || v > 5 || !Number.isInteger(v)) {
+        return 'Cada ítem del Test Wellness debe estar entre 1 y 5.';
+      }
+    }
+  }
+  if (
+    input.rpe !== undefined &&
+    (!Number.isFinite(input.rpe) || input.rpe < 1 || input.rpe > 10 || !Number.isInteger(input.rpe))
+  ) {
+    return 'La percepción de esfuerzo (RPE) debe estar entre 1 y 10.';
+  }
+  if (!Number.isFinite(input.waterMl) || input.waterMl < 0 || input.waterMl > 10000) {
+    return 'La ingesta de agua debe estar entre 0 y 10.000 ml.';
+  }
+  if (!Number.isFinite(input.waterGoalMl) || input.waterGoalMl < 1000 || input.waterGoalMl > 6000) {
+    return 'La meta diaria de hidratación debe estar entre 1.000 y 6.000 ml.';
+  }
+  return null;
+}
+
+export function getCheckInForDate(
+  checkIns: DailyCheckIn[],
+  dateIso: string,
+): DailyCheckIn | null {
+  return checkIns.find((c) => c.date === dateIso) ?? null;
+}
+
+export function getLatestDailyCheckIn(checkIns: DailyCheckIn[]): DailyCheckIn | null {
+  if (checkIns.length === 0) return null;
+  return [...checkIns].sort((a, b) => b.date.localeCompare(a.date))[0];
+}
+
+export interface InternalLoadZoneMeta {
+  label: 'Carga baja' | 'Carga óptima' | 'Carga exigente' | 'Carga muy alta';
+  detail: string;
+  tone: 'sky' | 'teal' | 'amber' | 'rose';
+}
+
+/**
+ * Calculates Foster's Session-RPE internal load (UA = RPE × workDurationMinutes).
+ */
+export function calculateInternalLoadAu(
+  rpe?: number | null,
+  workDurationMinutes?: number | null,
+): number | null {
+  if (
+    typeof rpe !== 'number' ||
+    !Number.isFinite(rpe) ||
+    rpe < 1 ||
+    rpe > 10 ||
+    typeof workDurationMinutes !== 'number' ||
+    !Number.isFinite(workDurationMinutes) ||
+    workDurationMinutes < 5 ||
+    workDurationMinutes > 240
+  ) {
+    return null;
+  }
+  return Math.round(rpe * workDurationMinutes);
+}
+
+export function describeInternalLoadZone(loadAu: number): InternalLoadZoneMeta {
+  if (loadAu < 200) {
+    return {
+      label: 'Carga baja',
+      detail: 'Sesión regenerativa o de baja exigencia.',
+      tone: 'sky',
+    };
+  }
+  if (loadAu <= 400) {
+    return {
+      label: 'Carga óptima',
+      detail: 'Estímulo terapéutico adecuado y bien tolerado.',
+      tone: 'teal',
+    };
+  }
+  if (loadAu <= 600) {
+    return {
+      label: 'Carga exigente',
+      detail: 'Alta demanda física; priorizar recuperación.',
+      tone: 'amber',
+    };
+  }
+  return {
+    label: 'Carga muy alta',
+    detail: 'Sobrecarga elevada; vigilar fatiga y dolor.',
+    tone: 'rose',
+  };
+}
+
+/**
+ * Returns total recorded session work duration (minutes) on a specific date, or null if none.
+ */
+export function getSessionDurationForDate(
+  evolutions: ClinicalEvolution[],
+  dateIso: string,
+): number | null {
+  let total = 0;
+  let found = false;
+  for (const evo of evolutions) {
+    if (
+      evo.date === dateIso &&
+      typeof evo.workDurationMinutes === 'number' &&
+      Number.isFinite(evo.workDurationMinutes) &&
+      evo.workDurationMinutes >= 5
+    ) {
+      total += evo.workDurationMinutes;
+      found = true;
+    }
+  }
+  return found ? Math.min(240, Math.round(total)) : null;
+}
+
+/**
+ * Resolves the effective RPE for a specific date (DailyCheckIn RPE first, then avg WorkoutLog RPE).
+ */
+export function getEffectiveRpeForDate(
+  checkIns: DailyCheckIn[],
+  workoutLogs: WorkoutLog[],
+  dateIso: string,
+): number | null {
+  const chk = checkIns.find((c) => c.date === dateIso);
+  if (typeof chk?.rpe === 'number' && Number.isFinite(chk.rpe)) {
+    return chk.rpe;
+  }
+  const dayLogs = workoutLogs.filter((l) => l.date === dateIso);
+  if (dayLogs.length === 0) return null;
+  return Number((dayLogs.reduce((acc, l) => acc + l.rpe, 0) / dayLogs.length).toFixed(1));
+}
+
+export interface SessionInternalLoadSummary {
+  date: string;
+  rpe: number;
+  workDurationMinutes: number;
+  loadAu: number;
+  zone: InternalLoadZoneMeta;
+  sessionNumber?: number;
+  isToday: boolean;
+}
+
+/**
+ * Finds the most recent session date where both RPE and kinesiologist workDurationMinutes exist,
+ * returning the calculated internal load in UA.
+ */
+export function resolveLatestSessionInternalLoad(
+  checkIns: DailyCheckIn[],
+  evolutions: ClinicalEvolution[],
+  workoutLogs: WorkoutLog[],
+  todayIso: string,
+): SessionInternalLoadSummary | null {
+  const datedEvos = evolutions
+    .filter(
+      (e) =>
+        typeof e.workDurationMinutes === 'number' &&
+        Number.isFinite(e.workDurationMinutes) &&
+        e.workDurationMinutes >= 5,
+    )
+    .sort((a, b) => b.date.localeCompare(a.date) || b.sessionNumber - a.sessionNumber);
+
+  const seenDates = new Set<string>();
+  for (const evo of datedEvos) {
+    if (seenDates.has(evo.date)) continue;
+    seenDates.add(evo.date);
+    const duration = getSessionDurationForDate(evolutions, evo.date);
+    const rpe = getEffectiveRpeForDate(checkIns, workoutLogs, evo.date);
+    const loadAu = calculateInternalLoadAu(rpe, duration);
+    if (loadAu !== null && rpe !== null && duration !== null) {
+      return {
+        date: evo.date,
+        rpe,
+        workDurationMinutes: duration,
+        loadAu,
+        zone: describeInternalLoadZone(loadAu),
+        sessionNumber: evo.sessionNumber,
+        isToday: evo.date === todayIso,
+      };
+    }
+  }
+  return null;
+}
+
+export interface DailyReadinessTrendPoint {
+  date: string;
+  label: string;
+  wellnessTotal: number | null;
+  rpe: number | null;
+  workDurationMinutes: number | null;
+  internalLoadAu: number | null;
+  waterLiters: number;
+  waterMl: number;
+  waterGoalLiters: number;
+}
+
+/**
+ * Builds a chronological readiness series merging DailyCheckIn records (Wellness, RPE, Hydration),
+ * WorkoutLog RPE fallback, and ClinicalEvolution workDurationMinutes to auto-compute internal load (UA).
+ */
+export function buildDailyReadinessTrend(
+  checkIns: DailyCheckIn[],
+  workoutLogs: WorkoutLog[],
+  fallbackGoalMl: number = DEFAULT_WATER_GOAL_ML,
+  maxPoints: number = 14,
+  evolutions: ClinicalEvolution[] = [],
+): DailyReadinessTrendPoint[] {
+  const byDate = new Map<
+    string,
+    {
+      wellnessTotal: number | null;
+      rpe: number | null;
+      waterMl: number;
+      waterGoalMl: number;
+      logRpes: number[];
+      workDurationMinutes: number | null;
+    }
+  >();
+
+  for (const chk of checkIns) {
+    const computedWellness =
+      typeof chk.wellnessTotal === 'number'
+        ? chk.wellnessTotal
+        : chk.wellness
+          ? calculateWellnessTotal(chk.wellness)
+          : null;
+    byDate.set(chk.date, {
+      wellnessTotal: computedWellness,
+      rpe: typeof chk.rpe === 'number' ? chk.rpe : null,
+      waterMl: Math.max(0, chk.waterMl ?? 0),
+      waterGoalMl: chk.waterGoalMl || fallbackGoalMl,
+      logRpes: [],
+      workDurationMinutes: null,
+    });
+  }
+
+  for (const log of workoutLogs) {
+    const existing = byDate.get(log.date);
+    if (existing) {
+      existing.logRpes.push(log.rpe);
+    } else {
+      byDate.set(log.date, {
+        wellnessTotal: null,
+        rpe: null,
+        waterMl: 0,
+        waterGoalMl: fallbackGoalMl,
+        logRpes: [log.rpe],
+        workDurationMinutes: null,
+      });
+    }
+  }
+
+  for (const evo of evolutions) {
+    if (
+      typeof evo.workDurationMinutes !== 'number' ||
+      !Number.isFinite(evo.workDurationMinutes) ||
+      evo.workDurationMinutes < 5
+    ) {
+      continue;
+    }
+    const existing = byDate.get(evo.date);
+    if (existing) {
+      existing.workDurationMinutes = Math.min(
+        240,
+        Math.round((existing.workDurationMinutes ?? 0) + evo.workDurationMinutes),
+      );
+    }
+  }
+
+  return Array.from(byDate.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(-maxPoints)
+    .map(([date, item]) => {
+      const avgLogRpe =
+        item.logRpes.length > 0
+          ? Number(
+              (item.logRpes.reduce((sum, v) => sum + v, 0) / item.logRpes.length).toFixed(1),
+            )
+          : null;
+      const effectiveRpe = item.rpe ?? avgLogRpe;
+      const internalLoadAu = calculateInternalLoadAu(effectiveRpe, item.workDurationMinutes);
+      return {
+        date,
+        label: formatShortDateEs(date),
+        wellnessTotal: item.wellnessTotal,
+        rpe: effectiveRpe,
+        workDurationMinutes: item.workDurationMinutes,
+        internalLoadAu,
+        waterMl: item.waterMl,
+        waterLiters: Number((item.waterMl / 1000).toFixed(2)),
+        waterGoalLiters: Number((item.waterGoalMl / 1000).toFixed(2)),
+      };
+    });
+}
+
+// --- Jump & Neuromuscular Power Assessment (CMJ, Abalakov, SL-CMJ, RJ-3) ---
+
+export interface AbalakovContributionSummary {
+  percent: number;
+  label: string;
+  tone: 'emerald' | 'amber' | 'sky';
+}
+
+export function calculateAbalakovContribution(
+  cmjStandardCm?: number | null,
+  abalakovCm?: number | null,
+): AbalakovContributionSummary | null {
+  if (
+    typeof cmjStandardCm !== 'number' ||
+    typeof abalakovCm !== 'number' ||
+    !Number.isFinite(cmjStandardCm) ||
+    !Number.isFinite(abalakovCm) ||
+    cmjStandardCm <= 0
+  ) {
+    return null;
+  }
+  const percent = Number((((abalakovCm - cmjStandardCm) / cmjStandardCm) * 100).toFixed(1));
+  if (percent >= 10) {
+    return { percent, label: 'Aporte óptimo de brazos (≥10%)', tone: 'emerald' };
+  }
+  if (percent >= 5) {
+    return { percent, label: 'Aporte moderado de brazos', tone: 'sky' };
+  }
+  return { percent, label: 'Coordinación tren sup./inf. a trabajar', tone: 'amber' };
+}
+
+export interface UnilateralJumpSymmetrySummary {
+  asymmetryPct: number;
+  lsiPct: number;
+  strongerSide: 'Derecha' | 'Izquierda' | 'Simétrico';
+  tone: 'emerald' | 'amber' | 'rose';
+  label: string;
+}
+
+export function calculateUnilateralJumpSymmetry(
+  leftCm?: number | null,
+  rightCm?: number | null,
+): UnilateralJumpSymmetrySummary | null {
+  if (
+    typeof leftCm !== 'number' ||
+    typeof rightCm !== 'number' ||
+    !Number.isFinite(leftCm) ||
+    !Number.isFinite(rightCm) ||
+    leftCm <= 0 ||
+    rightCm <= 0
+  ) {
+    return null;
+  }
+  const maxVal = Math.max(leftCm, rightCm);
+  const minVal = Math.min(leftCm, rightCm);
+  const asymmetryPct = Number((((maxVal - minVal) / maxVal) * 100).toFixed(1));
+  const lsiPct = Number(((minVal / maxVal) * 100).toFixed(1));
+  const strongerSide: 'Derecha' | 'Izquierda' | 'Simétrico' =
+    Math.abs(rightCm - leftCm) < 0.2 ? 'Simétrico' : rightCm > leftCm ? 'Derecha' : 'Izquierda';
+
+  if (asymmetryPct <= 10) {
+    return {
+      asymmetryPct,
+      lsiPct,
+      strongerSide,
+      tone: 'emerald',
+      label: 'Simetría óptima (≤10%)',
+    };
+  }
+  if (asymmetryPct <= 15) {
+    return {
+      asymmetryPct,
+      lsiPct,
+      strongerSide,
+      tone: 'amber',
+      label: 'Asimetría leve (10–15%)',
+    };
+  }
+  return {
+    asymmetryPct,
+    lsiPct,
+    strongerSide,
+    tone: 'rose',
+    label: 'Asimetría relevante (>15%)',
+  };
+}
+
+export interface RepeatedJumps3Summary {
+  jumps: Array<{ index: 1 | 2 | 3; cm?: number; flightMs?: number }>;
+  avgCm: number | null;
+  bestCm: number | null;
+  avgFlightMs: number | null;
+  fatiguePct: number | null;
+  rsi: number | null;
+}
+
+export function calculateRj3Summary(
+  rjJump1Cm?: number | null,
+  rjJump2Cm?: number | null,
+  rjJump3Cm?: number | null,
+  rjAvgContactTimeMs?: number | null,
+  rjJump1FlightMs?: number | null,
+  rjJump2FlightMs?: number | null,
+  rjJump3FlightMs?: number | null,
+): RepeatedJumps3Summary | null {
+  const rawEntries: Array<{
+    index: 1 | 2 | 3;
+    cm?: number;
+    flightMs?: number;
+  }> = [
+    {
+      index: 1,
+      cm: typeof rjJump1Cm === 'number' && Number.isFinite(rjJump1Cm) && rjJump1Cm > 0 ? rjJump1Cm : undefined,
+      flightMs:
+        typeof rjJump1FlightMs === 'number' && Number.isFinite(rjJump1FlightMs) && rjJump1FlightMs > 0
+          ? Math.round(rjJump1FlightMs)
+          : undefined,
+    },
+    {
+      index: 2,
+      cm: typeof rjJump2Cm === 'number' && Number.isFinite(rjJump2Cm) && rjJump2Cm > 0 ? rjJump2Cm : undefined,
+      flightMs:
+        typeof rjJump2FlightMs === 'number' && Number.isFinite(rjJump2FlightMs) && rjJump2FlightMs > 0
+          ? Math.round(rjJump2FlightMs)
+          : undefined,
+    },
+    {
+      index: 3,
+      cm: typeof rjJump3Cm === 'number' && Number.isFinite(rjJump3Cm) && rjJump3Cm > 0 ? rjJump3Cm : undefined,
+      flightMs:
+        typeof rjJump3FlightMs === 'number' && Number.isFinite(rjJump3FlightMs) && rjJump3FlightMs > 0
+          ? Math.round(rjJump3FlightMs)
+          : undefined,
+    },
+  ];
+
+  const jumps = rawEntries.filter((j) => j.cm !== undefined || j.flightMs !== undefined);
+  if (jumps.length === 0) return null;
+
+  const heightValues = jumps.map((j) => j.cm).filter((v): v is number => typeof v === 'number');
+  const flightValues = jumps.map((j) => j.flightMs).filter((v): v is number => typeof v === 'number');
+
+  const avgCm =
+    heightValues.length > 0
+      ? Number((heightValues.reduce((acc, v) => acc + v, 0) / heightValues.length).toFixed(1))
+      : null;
+  const bestCm = heightValues.length > 0 ? Math.max(...heightValues) : null;
+  const avgFlightMs =
+    flightValues.length > 0
+      ? Math.round(flightValues.reduce((acc, v) => acc + v, 0) / flightValues.length)
+      : null;
+
+  const fatiguePct =
+    typeof rjJump1Cm === 'number' &&
+    typeof rjJump3Cm === 'number' &&
+    rjJump1Cm > 0
+      ? Number((((rjJump1Cm - rjJump3Cm) / rjJump1Cm) * 100).toFixed(1))
+      : typeof rjJump1FlightMs === 'number' &&
+          typeof rjJump3FlightMs === 'number' &&
+          rjJump1FlightMs > 0
+        ? Number((((rjJump1FlightMs - rjJump3FlightMs) / rjJump1FlightMs) * 100).toFixed(1))
+        : null;
+
+  const rsi =
+    avgCm !== null &&
+    typeof rjAvgContactTimeMs === 'number' &&
+    Number.isFinite(rjAvgContactTimeMs) &&
+    rjAvgContactTimeMs >= 80
+      ? Number(((avgCm / 100) / (rjAvgContactTimeMs / 1000)).toFixed(2))
+      : null;
+
+  return { jumps, avgCm, bestCm, avgFlightMs, fatiguePct, rsi };
+}
+
+export interface JumpProtocolDefinition {
+  id: JumpProtocolId;
+  stance: JumpProtocolStance;
+  modality: JumpProtocolModality;
+  arms: JumpProtocolArms;
+  isRepeated3: boolean;
+  isDrop: boolean;
+  title: string;
+  shortTitle: string;
+  armsLabel: string;
+  modalityLabel: string;
+  description: string;
+  accent: 'teal' | 'sky' | 'amber' | 'violet' | 'indigo' | 'emerald';
+}
+
+export const JUMP_PROTOCOL_CATALOG: readonly JumpProtocolDefinition[] = [
+  // --- BIPODAL (2 piernas) ---
+  {
+    id: 'cmj_hip',
+    stance: 'bipodal',
+    modality: 'single',
+    arms: 'hips',
+    isRepeated3: false,
+    isDrop: false,
+    title: 'CMJ estándar (manos en la cadera)',
+    shortTitle: 'CMJ · Cadera',
+    armsLabel: 'Manos en cadera',
+    modalityLabel: '1 salto',
+    description: 'Modelo de referencia: aísla la fuerza explosiva de las piernas sin impulso de brazos.',
+    accent: 'teal',
+  },
+  {
+    id: 'cmj_free',
+    stance: 'bipodal',
+    modality: 'single',
+    arms: 'free',
+    isRepeated3: false,
+    isDrop: false,
+    title: 'CMJ brazos libres · Abalakov (ABK)',
+    shortTitle: 'Abalakov · Libres',
+    armsLabel: 'Brazos libres',
+    modalityLabel: '1 salto',
+    description: 'Balanceo libre de brazos; evalúa coordinación tren superior/inferior (>10% esperado).',
+    accent: 'sky',
+  },
+  {
+    id: 'rj3_hip',
+    stance: 'bipodal',
+    modality: 'repeated3',
+    arms: 'hips',
+    isRepeated3: true,
+    isDrop: false,
+    title: '3 Saltos repetidos · manos en la cadera',
+    shortTitle: '3 Saltos · Cadera',
+    armsLabel: 'Manos en cadera',
+    modalityLabel: '3 saltos',
+    description: 'Serie continua de 3 saltos con manos en la cintura para medir resistencia a la potencia y rigidez.',
+    accent: 'violet',
+  },
+  {
+    id: 'rj3_free',
+    stance: 'bipodal',
+    modality: 'repeated3',
+    arms: 'free',
+    isRepeated3: true,
+    isDrop: false,
+    title: '3 Saltos repetidos · brazos libres',
+    shortTitle: '3 Saltos · Libres',
+    armsLabel: 'Brazos libres',
+    modalityLabel: '3 saltos',
+    description: 'Serie continua de 3 saltos con impulso de brazos para evaluar potencia repetida y coordinación.',
+    accent: 'indigo',
+  },
+  {
+    id: 'dj_hip',
+    stance: 'bipodal',
+    modality: 'drop1',
+    arms: 'hips',
+    isRepeated3: false,
+    isDrop: true,
+    title: 'Salto bajando de altura · manos en la cadera (DJ)',
+    shortTitle: 'Drop Jump · Cadera',
+    armsLabel: 'Manos en cadera',
+    modalityLabel: 'Caída + 1 salto',
+    description: 'Salto reactivo inmediato tras bajar de una altura con manos fijas en la cintura (ciclo estiramiento-acortamiento).',
+    accent: 'amber',
+  },
+  {
+    id: 'dj_free',
+    stance: 'bipodal',
+    modality: 'drop1',
+    arms: 'free',
+    isRepeated3: false,
+    isDrop: true,
+    title: 'Salto bajando de altura · brazos libres (DJ)',
+    shortTitle: 'Drop Jump · Libres',
+    armsLabel: 'Brazos libres',
+    modalityLabel: 'Caída + 1 salto',
+    description: 'Salto reactivo inmediato tras bajar de una altura utilizando el impulso natural de los brazos.',
+    accent: 'emerald',
+  },
+  {
+    id: 'dj3_hip',
+    stance: 'bipodal',
+    modality: 'drop3',
+    arms: 'hips',
+    isRepeated3: true,
+    isDrop: true,
+    title: '3 Saltos bajando de altura · manos en la cadera',
+    shortTitle: 'Drop 3 Saltos · Cadera',
+    armsLabel: 'Manos en cadera',
+    modalityLabel: 'Caída + 3 saltos',
+    description: 'Caída desde altura seguida de 3 saltos continuos con manos en cintura para evaluar reactividad sostenida.',
+    accent: 'amber',
+  },
+  {
+    id: 'dj3_free',
+    stance: 'bipodal',
+    modality: 'drop3',
+    arms: 'free',
+    isRepeated3: true,
+    isDrop: true,
+    title: '3 Saltos bajando de altura · brazos libres',
+    shortTitle: 'Drop 3 Saltos · Libres',
+    armsLabel: 'Brazos libres',
+    modalityLabel: 'Caída + 3 saltos',
+    description: 'Caída desde altura seguida de 3 saltos continuos con brazos libres para medir potencia reactiva global.',
+    accent: 'emerald',
+  },
+
+  // --- UNIPODAL (Izquierda / Derecha) ---
+  {
+    id: 'sl_cmj_hip',
+    stance: 'unipodal',
+    modality: 'single',
+    arms: 'hips',
+    isRepeated3: false,
+    isDrop: false,
+    title: 'CMJ Unipodal · manos en la cintura',
+    shortTitle: 'SL-CMJ · Cintura',
+    armsLabel: 'Manos en cintura',
+    modalityLabel: '1 salto / pie',
+    description: 'Despegue y aterrizaje a una pierna con manos en cintura para aislar asimetrías de fuerza.',
+    accent: 'teal',
+  },
+  {
+    id: 'sl_cmj_free',
+    stance: 'unipodal',
+    modality: 'single',
+    arms: 'free',
+    isRepeated3: false,
+    isDrop: false,
+    title: 'CMJ Unipodal · brazos libres',
+    shortTitle: 'SL-CMJ · Libres',
+    armsLabel: 'Brazos libres',
+    modalityLabel: '1 salto / pie',
+    description: 'Salto a una pierna con balanceo libre de brazos para evaluar rendimiento funcional por extremidad.',
+    accent: 'sky',
+  },
+  {
+    id: 'sl_rj3_hip',
+    stance: 'unipodal',
+    modality: 'repeated3',
+    arms: 'hips',
+    isRepeated3: true,
+    isDrop: false,
+    title: '3 Saltos Unipodales · manos en la cintura',
+    shortTitle: 'SL 3 Saltos · Cintura',
+    armsLabel: 'Manos en cintura',
+    modalityLabel: '3 saltos / pie',
+    description: '3 saltos continuos con cada pie y manos en cintura para medir rigidez y fatiga unilateral.',
+    accent: 'violet',
+  },
+  {
+    id: 'sl_rj3_free',
+    stance: 'unipodal',
+    modality: 'repeated3',
+    arms: 'free',
+    isRepeated3: true,
+    isDrop: false,
+    title: '3 Saltos Unipodales · brazos libres',
+    shortTitle: 'SL 3 Saltos · Libres',
+    armsLabel: 'Brazos libres',
+    modalityLabel: '3 saltos / pie',
+    description: '3 saltos continuos con cada pie y brazos libres para valorar estabilidad y potencia repetida unilateral.',
+    accent: 'indigo',
+  },
+  {
+    id: 'sl_dj_hip',
+    stance: 'unipodal',
+    modality: 'drop1',
+    arms: 'hips',
+    isRepeated3: false,
+    isDrop: true,
+    title: 'Unipodal bajando de altura · manos en la cintura',
+    shortTitle: 'SL Drop · Cintura',
+    armsLabel: 'Manos en cintura',
+    modalityLabel: 'Caída + 1 salto / pie',
+    description: 'Drop Jump a una pierna con manos en cintura para evaluar absorción y rebote por extremidad.',
+    accent: 'amber',
+  },
+  {
+    id: 'sl_dj_free',
+    stance: 'unipodal',
+    modality: 'drop1',
+    arms: 'free',
+    isRepeated3: false,
+    isDrop: true,
+    title: 'Unipodal bajando de altura · brazos libres',
+    shortTitle: 'SL Drop · Libres',
+    armsLabel: 'Brazos libres',
+    modalityLabel: 'Caída + 1 salto / pie',
+    description: 'Drop Jump a una pierna con brazos libres para medir control dinámico y potencia reactiva unilateral.',
+    accent: 'emerald',
+  },
+  {
+    id: 'sl_dj3_hip',
+    stance: 'unipodal',
+    modality: 'drop3',
+    arms: 'hips',
+    isRepeated3: true,
+    isDrop: true,
+    title: '3 Saltos Unipodales bajando de altura · cintura',
+    shortTitle: 'SL Drop 3 · Cintura',
+    armsLabel: 'Manos en cintura',
+    modalityLabel: 'Caída + 3 saltos / pie',
+    description: 'Caída desde altura + 3 saltos continuos con cada pie y manos en cintura.',
+    accent: 'amber',
+  },
+  {
+    id: 'sl_dj3_free',
+    stance: 'unipodal',
+    modality: 'drop3',
+    arms: 'free',
+    isRepeated3: true,
+    isDrop: true,
+    title: '3 Saltos Unipodales bajando de altura · brazos libres',
+    shortTitle: 'SL Drop 3 · Libres',
+    armsLabel: 'Brazos libres',
+    modalityLabel: 'Caída + 3 saltos / pie',
+    description: 'Caída desde altura + 3 saltos continuos con cada pie y brazos libres.',
+    accent: 'emerald',
+  },
+];
+
+export const VALID_JUMP_PROTOCOL_IDS: readonly JumpProtocolId[] = JUMP_PROTOCOL_CATALOG.map((p) => p.id);
+
+export function getJumpProtocolDefinition(id: JumpProtocolId): JumpProtocolDefinition {
+  return JUMP_PROTOCOL_CATALOG.find((p) => p.id === id) ?? JUMP_PROTOCOL_CATALOG[0];
+}
+
+export function hasJumpSeriesValues(series?: JumpSeriesData): boolean {
+  if (!series) return false;
+  return (
+    typeof series.jump1Cm === 'number' ||
+    typeof series.jump1FlightMs === 'number' ||
+    typeof series.jump2Cm === 'number' ||
+    typeof series.jump2FlightMs === 'number' ||
+    typeof series.jump3Cm === 'number' ||
+    typeof series.jump3FlightMs === 'number'
+  );
+}
+
+export function hasJumpProtocolValues(data?: JumpProtocolData): boolean {
+  if (!data) return false;
+  return (
+    hasJumpSeriesValues(data.bipodal) ||
+    hasJumpSeriesValues(data.left) ||
+    hasJumpSeriesValues(data.right) ||
+    Boolean(data.videoId?.trim()) ||
+    Boolean(data.videoUrl?.trim())
+  );
+}
+
+export interface JumpSeriesSummary {
+  jumps: Array<{ index: 1 | 2 | 3; cm?: number; flightMs?: number }>;
+  primaryCm: number | null;
+  primaryFlightMs: number | null;
+  avgCm: number | null;
+  bestCm: number | null;
+  avgFlightMs: number | null;
+  fatiguePct: number | null;
+  contactTimeMs: number | null;
+  rsi: number | null;
+}
+
+export function summarizeJumpSeries(
+  series?: JumpSeriesData,
+  isRepeated3 = false,
+): JumpSeriesSummary | null {
+  if (!series) return null;
+  const rj = calculateRj3Summary(
+    series.jump1Cm,
+    isRepeated3 ? series.jump2Cm : undefined,
+    isRepeated3 ? series.jump3Cm : undefined,
+    series.contactTimeMs,
+    series.jump1FlightMs,
+    isRepeated3 ? series.jump2FlightMs : undefined,
+    isRepeated3 ? series.jump3FlightMs : undefined,
+  );
+  if (!rj) return null;
+  const primaryCm = isRepeated3 ? rj.avgCm : (series.jump1Cm ?? null);
+  const primaryFlightMs = isRepeated3 ? rj.avgFlightMs : (series.jump1FlightMs ?? null);
+  const contactTimeMs =
+    typeof series.contactTimeMs === 'number' && Number.isFinite(series.contactTimeMs)
+      ? Math.round(series.contactTimeMs)
+      : null;
+  const rsi =
+    primaryCm !== null && contactTimeMs !== null && contactTimeMs >= 80
+      ? Number(((primaryCm / 100) / (contactTimeMs / 1000)).toFixed(2))
+      : null;
+
+  return {
+    jumps: rj.jumps,
+    primaryCm,
+    primaryFlightMs,
+    avgCm: rj.avgCm,
+    bestCm: rj.bestCm,
+    avgFlightMs: rj.avgFlightMs,
+    fatiguePct: isRepeated3 ? rj.fatiguePct : null,
+    contactTimeMs,
+    rsi,
+  };
+}
+
+function cleanJumpSeries(series?: JumpSeriesData): JumpSeriesData | undefined {
+  if (!series) return undefined;
+  const cleaned: JumpSeriesData = {};
+  if (typeof series.jump1Cm === 'number' && Number.isFinite(series.jump1Cm)) {
+    cleaned.jump1Cm = Math.round(series.jump1Cm * 10) / 10;
+  }
+  if (typeof series.jump1FlightMs === 'number' && Number.isFinite(series.jump1FlightMs)) {
+    cleaned.jump1FlightMs = Math.round(series.jump1FlightMs);
+  }
+  if (typeof series.jump2Cm === 'number' && Number.isFinite(series.jump2Cm)) {
+    cleaned.jump2Cm = Math.round(series.jump2Cm * 10) / 10;
+  }
+  if (typeof series.jump2FlightMs === 'number' && Number.isFinite(series.jump2FlightMs)) {
+    cleaned.jump2FlightMs = Math.round(series.jump2FlightMs);
+  }
+  if (typeof series.jump3Cm === 'number' && Number.isFinite(series.jump3Cm)) {
+    cleaned.jump3Cm = Math.round(series.jump3Cm * 10) / 10;
+  }
+  if (typeof series.jump3FlightMs === 'number' && Number.isFinite(series.jump3FlightMs)) {
+    cleaned.jump3FlightMs = Math.round(series.jump3FlightMs);
+  }
+  if (typeof series.contactTimeMs === 'number' && Number.isFinite(series.contactTimeMs)) {
+    cleaned.contactTimeMs = Math.round(series.contactTimeMs);
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
+export function sanitizeJumpProtocols(
+  protocols?: Partial<Record<JumpProtocolId, JumpProtocolData>>,
+): Partial<Record<JumpProtocolId, JumpProtocolData>> | undefined {
+  if (!protocols) return undefined;
+  const result: Partial<Record<JumpProtocolId, JumpProtocolData>> = {};
+  for (const id of VALID_JUMP_PROTOCOL_IDS) {
+    const raw = protocols[id];
+    if (!raw) continue;
+    const bipodal = cleanJumpSeries(raw.bipodal);
+    const left = cleanJumpSeries(raw.left);
+    const right = cleanJumpSeries(raw.right);
+    const dropHeightCm =
+      typeof raw.dropHeightCm === 'number' && Number.isFinite(raw.dropHeightCm)
+        ? Math.round(raw.dropHeightCm * 10) / 10
+        : undefined;
+    const videoId = raw.videoId?.trim() ? raw.videoId.trim().slice(0, 128) : undefined;
+    const videoUrl = raw.videoUrl?.trim() ? raw.videoUrl.trim().slice(0, 500) : undefined;
+    const videoName = raw.videoName?.trim() ? raw.videoName.trim().slice(0, 160) : undefined;
+
+    if (!bipodal && !left && !right && !videoId && !videoUrl) continue;
+
+    const entry: JumpProtocolData = {};
+    if (bipodal) entry.bipodal = bipodal;
+    if (left) entry.left = left;
+    if (right) entry.right = right;
+    if (dropHeightCm !== undefined) entry.dropHeightCm = dropHeightCm;
+    if (videoId) entry.videoId = videoId;
+    if (videoUrl) entry.videoUrl = videoUrl;
+    if (videoName) entry.videoName = videoName;
+    result[id] = entry;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+/**
+ * Merges legacy flat fields (cmjStandardCm, abalakovCm, slCmjLeftCm/RightCm, rjJump1..3)
+ * with the structured `protocols` map so existing records and new 16-protocol records share one unified API.
+ */
+export function getResolvedJumpProtocols(
+  record: JumpAssessmentRecord,
+): Partial<Record<JumpProtocolId, JumpProtocolData>> {
+  const merged: Partial<Record<JumpProtocolId, JumpProtocolData>> = {};
+
+  if (
+    typeof record.cmjStandardCm === 'number' ||
+    typeof record.cmjStandardFlightMs === 'number'
+  ) {
+    merged.cmj_hip = {
+      bipodal: {
+        jump1Cm: record.cmjStandardCm,
+        jump1FlightMs: record.cmjStandardFlightMs,
+      },
+    };
+  }
+  if (
+    typeof record.abalakovCm === 'number' ||
+    typeof record.abalakovFlightMs === 'number'
+  ) {
+    merged.cmj_free = {
+      bipodal: {
+        jump1Cm: record.abalakovCm,
+        jump1FlightMs: record.abalakovFlightMs,
+      },
+    };
+  }
+  if (
+    typeof record.slCmjLeftCm === 'number' ||
+    typeof record.slCmjLeftFlightMs === 'number' ||
+    typeof record.slCmjRightCm === 'number' ||
+    typeof record.slCmjRightFlightMs === 'number'
+  ) {
+    merged.sl_cmj_hip = {
+      ...(typeof record.slCmjLeftCm === 'number' || typeof record.slCmjLeftFlightMs === 'number'
+        ? {
+            left: {
+              jump1Cm: record.slCmjLeftCm,
+              jump1FlightMs: record.slCmjLeftFlightMs,
+            },
+          }
+        : {}),
+      ...(typeof record.slCmjRightCm === 'number' || typeof record.slCmjRightFlightMs === 'number'
+        ? {
+            right: {
+              jump1Cm: record.slCmjRightCm,
+              jump1FlightMs: record.slCmjRightFlightMs,
+            },
+          }
+        : {}),
+    };
+  }
+  if (
+    typeof record.rjJump1Cm === 'number' ||
+    typeof record.rjJump2Cm === 'number' ||
+    typeof record.rjJump3Cm === 'number' ||
+    typeof record.rjJump1FlightMs === 'number' ||
+    typeof record.rjJump2FlightMs === 'number' ||
+    typeof record.rjJump3FlightMs === 'number'
+  ) {
+    merged.rj3_hip = {
+      bipodal: {
+        jump1Cm: record.rjJump1Cm,
+        jump1FlightMs: record.rjJump1FlightMs,
+        jump2Cm: record.rjJump2Cm,
+        jump2FlightMs: record.rjJump2FlightMs,
+        jump3Cm: record.rjJump3Cm,
+        jump3FlightMs: record.rjJump3FlightMs,
+        contactTimeMs: record.rjAvgContactTimeMs,
+      },
+    };
+  }
+
+  if (record.protocols) {
+    for (const id of VALID_JUMP_PROTOCOL_IDS) {
+      const explicit = record.protocols[id];
+      if (explicit && hasJumpProtocolValues(explicit)) {
+        merged[id] = explicit;
+      }
+    }
+  }
+
+  return merged;
+}
+
+export function validateJumpAssessmentInput(input: {
+  date: string;
+  protocols?: Partial<Record<JumpProtocolId, JumpProtocolData>>;
+  cmjStandardCm?: number;
+  cmjStandardFlightMs?: number;
+  abalakovCm?: number;
+  abalakovFlightMs?: number;
+  slCmjLeftCm?: number;
+  slCmjLeftFlightMs?: number;
+  slCmjRightCm?: number;
+  slCmjRightFlightMs?: number;
+  rjJump1Cm?: number;
+  rjJump1FlightMs?: number;
+  rjJump2Cm?: number;
+  rjJump2FlightMs?: number;
+  rjJump3Cm?: number;
+  rjJump3FlightMs?: number;
+  rjAvgContactTimeMs?: number;
+  notes?: string;
+}): string | null {
+  if (!BLUEPRINT_LIMITS.datePattern.test(input.date)) {
+    return 'La fecha debe tener formato AAAA-MM-DD.';
+  }
+
+  const rangeCheck = (
+    val: number | undefined,
+    label: string,
+    min: number,
+    max: number,
+    unit: string,
+  ): string | null => {
+    if (val === undefined) return null;
+    if (!Number.isFinite(val) || val < min || val > max) {
+      return `${label} debe estar entre ${min} y ${max} ${unit}.`;
+    }
+    return null;
+  };
+
+  const checks = [
+    rangeCheck(input.cmjStandardCm, 'CMJ estándar (altura)', 1, 120, 'cm'),
+    rangeCheck(input.cmjStandardFlightMs, 'CMJ estándar (tiempo de vuelo)', 100, 1200, 'ms'),
+    rangeCheck(input.abalakovCm, 'CMJ brazos libres / Abalakov (altura)', 1, 120, 'cm'),
+    rangeCheck(input.abalakovFlightMs, 'CMJ brazos libres / Abalakov (tiempo de vuelo)', 100, 1200, 'ms'),
+    rangeCheck(input.slCmjLeftCm, 'CMJ Unipodal izquierdo (altura)', 1, 90, 'cm'),
+    rangeCheck(input.slCmjLeftFlightMs, 'CMJ Unipodal izquierdo (tiempo de vuelo)', 100, 1200, 'ms'),
+    rangeCheck(input.slCmjRightCm, 'CMJ Unipodal derecho (altura)', 1, 90, 'cm'),
+    rangeCheck(input.slCmjRightFlightMs, 'CMJ Unipodal derecho (tiempo de vuelo)', 100, 1200, 'ms'),
+    rangeCheck(input.rjJump1Cm, 'Salto repetido #1 (altura)', 1, 120, 'cm'),
+    rangeCheck(input.rjJump1FlightMs, 'Salto repetido #1 (tiempo de vuelo)', 100, 1200, 'ms'),
+    rangeCheck(input.rjJump2Cm, 'Salto repetido #2 (altura)', 1, 120, 'cm'),
+    rangeCheck(input.rjJump2FlightMs, 'Salto repetido #2 (tiempo de vuelo)', 100, 1200, 'ms'),
+    rangeCheck(input.rjJump3Cm, 'Salto repetido #3 (altura)', 1, 120, 'cm'),
+    rangeCheck(input.rjJump3FlightMs, 'Salto repetido #3 (tiempo de vuelo)', 100, 1200, 'ms'),
+    rangeCheck(input.rjAvgContactTimeMs, 'Tiempo de contacto promedio', 80, 1000, 'ms'),
+  ];
+  for (const err of checks) {
+    if (err) return err;
+  }
+
+  let hasAnyProtocolMetric = false;
+  if (input.protocols) {
+    for (const id of VALID_JUMP_PROTOCOL_IDS) {
+      const p = input.protocols[id];
+      if (!p) continue;
+      const def = getJumpProtocolDefinition(id);
+      const maxHeight = def.stance === 'unipodal' ? 90 : 120;
+
+      const dropErr = rangeCheck(p.dropHeightCm, `${def.shortTitle} (altura de caída)`, 5, 100, 'cm');
+      if (dropErr) return dropErr;
+
+      const checkSeries = (s: JumpSeriesData | undefined, sideLabel: string): string | null => {
+        if (!s) return null;
+        const seriesChecks = [
+          rangeCheck(s.jump1Cm, `${def.shortTitle}${sideLabel} salto 1 (altura)`, 1, maxHeight, 'cm'),
+          rangeCheck(s.jump1FlightMs, `${def.shortTitle}${sideLabel} salto 1 (vuelo)`, 100, 1200, 'ms'),
+          rangeCheck(s.jump2Cm, `${def.shortTitle}${sideLabel} salto 2 (altura)`, 1, maxHeight, 'cm'),
+          rangeCheck(s.jump2FlightMs, `${def.shortTitle}${sideLabel} salto 2 (vuelo)`, 100, 1200, 'ms'),
+          rangeCheck(s.jump3Cm, `${def.shortTitle}${sideLabel} salto 3 (altura)`, 1, maxHeight, 'cm'),
+          rangeCheck(s.jump3FlightMs, `${def.shortTitle}${sideLabel} salto 3 (vuelo)`, 100, 1200, 'ms'),
+          rangeCheck(s.contactTimeMs, `${def.shortTitle}${sideLabel} tiempo de contacto`, 80, 1000, 'ms'),
+        ];
+        for (const e of seriesChecks) {
+          if (e) return e;
+        }
+        return null;
+      };
+
+      const errB = checkSeries(p.bipodal, '');
+      if (errB) return errB;
+      const errL = checkSeries(p.left, ' izq.');
+      if (errL) return errL;
+      const errR = checkSeries(p.right, ' der.');
+      if (errR) return errR;
+
+      if (p.videoUrl && p.videoUrl.trim().length > 0) {
+        const u = p.videoUrl.trim();
+        if (u.length > 500 || !u.startsWith('https://')) {
+          return `${def.shortTitle}: el enlace de video MP4 debe comenzar con https:// y tener máximo 500 caracteres.`;
+        }
+      }
+      if (p.videoName && p.videoName.trim().length > 160) {
+        return `${def.shortTitle}: el nombre del video no puede superar 160 caracteres.`;
+      }
+      if (hasJumpProtocolValues(p)) {
+        hasAnyProtocolMetric = true;
+      }
+    }
+  }
+
+  const hasAnyLegacyMetric =
+    input.cmjStandardCm !== undefined ||
+    input.cmjStandardFlightMs !== undefined ||
+    input.abalakovCm !== undefined ||
+    input.abalakovFlightMs !== undefined ||
+    input.slCmjLeftCm !== undefined ||
+    input.slCmjLeftFlightMs !== undefined ||
+    input.slCmjRightCm !== undefined ||
+    input.slCmjRightFlightMs !== undefined ||
+    input.rjJump1Cm !== undefined ||
+    input.rjJump1FlightMs !== undefined ||
+    input.rjJump2Cm !== undefined ||
+    input.rjJump2FlightMs !== undefined ||
+    input.rjJump3Cm !== undefined ||
+    input.rjJump3FlightMs !== undefined;
+
+  if (!hasAnyProtocolMetric && !hasAnyLegacyMetric) {
+    return 'Ingresa al menos una medición de salto (altura o tiempo de vuelo) para guardar el registro.';
+  }
+
+  if (input.notes && input.notes.trim().length > 400) {
+    return 'Las observaciones no pueden superar los 400 caracteres.';
+  }
+
+  return null;
+}
+
+export interface JumpTrendPoint {
+  date: string;
+  label: string;
+  cmjStandardCm: number | null;
+  abalakovCm: number | null;
+  rjAvgCm: number | null;
+  djHipCm: number | null;
+  asymmetryPct: number | null;
+}
+
+export function buildJumpTrend(records: JumpAssessmentRecord[]): JumpTrendPoint[] {
+  return [...records]
+    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt))
+    .map((rec) => {
+      const resolved = getResolvedJumpProtocols(rec);
+      const cmjHip = resolved.cmj_hip?.bipodal?.jump1Cm ?? rec.cmjStandardCm ?? null;
+      const cmjFree = resolved.cmj_free?.bipodal?.jump1Cm ?? rec.abalakovCm ?? null;
+      const rjHipSummary = summarizeJumpSeries(resolved.rj3_hip?.bipodal, true);
+      const djHip = resolved.dj_hip?.bipodal?.jump1Cm ?? null;
+      const slLeft = resolved.sl_cmj_hip?.left?.jump1Cm ?? rec.slCmjLeftCm;
+      const slRight = resolved.sl_cmj_hip?.right?.jump1Cm ?? rec.slCmjRightCm;
+      const sym = calculateUnilateralJumpSymmetry(slLeft, slRight);
+      return {
+        date: rec.date,
+        label: formatShortDateEs(rec.date),
+        cmjStandardCm: cmjHip,
+        abalakovCm: cmjFree,
+        rjAvgCm: rjHipSummary?.avgCm ?? null,
+        djHipCm: djHip,
+        asymmetryPct: sym?.asymmetryPct ?? null,
+      };
+    });
+}
 

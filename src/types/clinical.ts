@@ -5,34 +5,53 @@ export type WorkoutLocation = 'Casa' | 'Gimnasio';
 export type EvaluationType = 'Inicial' | 'Reevaluación' | 'Alta';
 export type DayShort = 'Lun' | 'Mar' | 'Mié' | 'Jue' | 'Vie' | 'Sáb' | 'Dom';
 export type AppRole = 'kinesiologist' | 'patient';
-export type DataMode = 'gateway' | 'demo' | 'cloud';
+export type DataMode = 'gateway' | 'cloud';
 
 export type HealthInsurance = 'Fonasa' | 'Isapre' | 'Particular';
 export type PatientSex = 'Hombre' | 'Mujer';
 
 export type SelectableZoneId =
+  | 'cabeza'
   | 'cervical'
-  | 'hombro-der'
-  | 'hombro-izq'
   | 'espalda-alta'
   | 'lumbar'
+  | 'hombro-der'
+  | 'hombro-izq'
+  | 'brazo-der'
+  | 'brazo-izq'
   | 'codo-der'
   | 'codo-izq'
+  | 'antebrazo-der'
+  | 'antebrazo-izq'
   | 'muneca-der'
   | 'muneca-izq'
+  | 'mano-der'
+  | 'mano-izq'
   | 'cadera-der'
   | 'cadera-izq'
+  | 'muslo-der'
+  | 'muslo-izq'
   | 'rodilla-der'
   | 'rodilla-izq'
+  | 'pantorrilla-der'
+  | 'pantorrilla-izq'
   | 'tobillo-der'
-  | 'tobillo-izq';
+  | 'tobillo-izq'
+  | 'pie-der'
+  | 'pie-izq';
 
 export type AnatomicalZoneId =
   | SelectableZoneId
   | 'hombro-bilateral'
+  | 'brazo-bilateral'
+  | 'antebrazo-bilateral'
+  | 'mano-bilateral'
   | 'cadera-bilateral'
+  | 'muslo-bilateral'
   | 'rodilla-bilateral'
-  | 'tobillo-bilateral';
+  | 'pantorrilla-bilateral'
+  | 'tobillo-bilateral'
+  | 'pie-bilateral';
 
 export interface Patient {
   id: string;
@@ -99,6 +118,7 @@ export interface ClinicalEvolution {
   date: string; // YYYY-MM-DD
   sessionNumber: number;
   modality?: AppointmentModality;
+  workDurationMinutes?: number; // 5-240 min (used with RPE for Foster sRPE internal load in UA)
   painEva: number; // 0-10
   therapiesUsed?: string[];
   exercisesPerformed?: SessionExerciseEntry[];
@@ -261,6 +281,75 @@ export interface BodyCompositionRecord {
   createdAt: string;
 }
 
+export type JumpProtocolStance = 'bipodal' | 'unipodal';
+export type JumpProtocolModality = 'single' | 'repeated3' | 'drop1' | 'drop3';
+export type JumpProtocolArms = 'hips' | 'free';
+
+export type JumpProtocolId =
+  | 'cmj_hip'
+  | 'cmj_free'
+  | 'rj3_hip'
+  | 'rj3_free'
+  | 'dj_hip'
+  | 'dj_free'
+  | 'dj3_hip'
+  | 'dj3_free'
+  | 'sl_cmj_hip'
+  | 'sl_cmj_free'
+  | 'sl_rj3_hip'
+  | 'sl_rj3_free'
+  | 'sl_dj_hip'
+  | 'sl_dj_free'
+  | 'sl_dj3_hip'
+  | 'sl_dj3_free';
+
+export interface JumpSeriesData {
+  jump1Cm?: number;
+  jump1FlightMs?: number;
+  jump2Cm?: number;
+  jump2FlightMs?: number;
+  jump3Cm?: number;
+  jump3FlightMs?: number;
+  contactTimeMs?: number; // avg or single contact time in ms (80-1000)
+}
+
+export interface JumpProtocolData {
+  bipodal?: JumpSeriesData;
+  left?: JumpSeriesData;
+  right?: JumpSeriesData;
+  dropHeightCm?: number; // height of drop box in cm (5-100) for Drop Jump protocols
+  videoId?: string; // IndexedDB local MP4 video key
+  videoUrl?: string; // optional external HTTPS MP4 URL
+  videoName?: string; // original MP4 filename or label
+}
+
+export interface JumpAssessmentRecord {
+  id: string;
+  patientId: string;
+  kinesiologistId: string;
+  date: string; // YYYY-MM-DD
+  // Complete 16-protocol battery (Bipodal + Unipodal, 1/3 jumps, ground/drop height, hips/free arms + MP4 video)
+  protocols?: Partial<Record<JumpProtocolId, JumpProtocolData>>;
+  // Legacy & summary mirror fields for quick trends and backwards compatibility
+  cmjStandardCm?: number;
+  cmjStandardFlightMs?: number;
+  abalakovCm?: number;
+  abalakovFlightMs?: number;
+  slCmjLeftCm?: number;
+  slCmjLeftFlightMs?: number;
+  slCmjRightCm?: number;
+  slCmjRightFlightMs?: number;
+  rjJump1Cm?: number;
+  rjJump1FlightMs?: number;
+  rjJump2Cm?: number;
+  rjJump2FlightMs?: number;
+  rjJump3Cm?: number;
+  rjJump3FlightMs?: number;
+  rjAvgContactTimeMs?: number;
+  notes?: string;
+  createdAt: string;
+}
+
 export interface WorkoutLog {
   id: string;
   patientId: string;
@@ -325,6 +414,28 @@ export interface Appointment {
   updatedAt: string;
 }
 
+export interface WellnessScores {
+  sleep: number; // 1-5
+  fatigue: number; // 1-5
+  soreness: number; // 1-5
+  stress: number; // 1-5
+  mood: number; // 1-5
+}
+
+export interface DailyCheckIn {
+  id: string; // chk-YYYY-MM-DD
+  patientId: string;
+  authorUid: string;
+  date: string; // YYYY-MM-DD
+  wellness?: WellnessScores;
+  wellnessTotal?: number; // 5-25
+  rpe?: number; // 1-10 (Borg CR-10)
+  waterMl: number; // 0-10000
+  waterGoalMl: number; // 1000-6000
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ClinicalDataset {
   patients: Patient[];
   appointments: Appointment[];
@@ -332,6 +443,8 @@ export interface ClinicalDataset {
   evolutions: Record<string, ClinicalEvolution[]>;
   evaluations: Record<string, ClinicalEvaluation[]>;
   bodyCompositions: Record<string, BodyCompositionRecord[]>;
+  jumpAssessments: Record<string, JumpAssessmentRecord[]>;
   workoutLogs: Record<string, WorkoutLog[]>;
   reminders: Record<string, DailyReminder[]>;
+  dailyCheckIns: Record<string, DailyCheckIn[]>;
 }

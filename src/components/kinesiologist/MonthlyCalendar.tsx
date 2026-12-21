@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useClinicalStore } from '../../context/ClinicalStoreContext';
+import { BrandLogo } from '../BrandLogo';
 import type {
   Appointment,
   AppointmentModality,
@@ -627,34 +628,59 @@ export function MonthlyCalendar({ onOpenPatient }: MonthlyCalendarProps) {
                       )}
                     </div>
 
-                    <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between gap-2">
-                      <select
-                        aria-label={`Estado de la cita de ${appt.patientName} a las ${appt.time}`}
-                        value={appt.status}
-                        onChange={(e) =>
-                          void updateAppointment(appt.id, {
-                            status: e.target.value as AppointmentStatus,
-                          })
-                        }
-                        className={`text-xs font-medium bg-white border border-slate-200 rounded-lg px-2 py-1 focus:outline-none focus:ring-1 focus:ring-[#0F766E] ${statusTextClass(
-                          appt.status,
-                        )}`}
-                      >
-                        {STATUS_OPTIONS.map((st) => (
-                          <option key={st} value={st} className="text-[#18181B]">
-                            {st}
-                          </option>
-                        ))}
-                      </select>
+                    <div className="pt-2.5 border-t border-slate-200/80 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <select
+                          aria-label={`Estado de la cita de ${appt.patientName} a las ${appt.time}`}
+                          value={appt.status}
+                          onChange={(e) =>
+                            void updateAppointment(appt.id, {
+                              status: e.target.value as AppointmentStatus,
+                            })
+                          }
+                          className={`text-xs font-medium bg-white border border-slate-200 rounded-lg px-2 py-1 focus:outline-none focus:ring-1 focus:ring-[#0F766E] ${statusTextClass(
+                            appt.status,
+                          )}`}
+                        >
+                          {STATUS_OPTIONS.map((st) => (
+                            <option key={st} value={st} className="text-[#18181B]">
+                              {st}
+                            </option>
+                          ))}
+                        </select>
 
-                      <button
-                        type="button"
-                        onClick={() => onOpenPatient(appt.patientId)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-[#0F766E] hover:text-[#115E59] whitespace-nowrap shrink-0"
-                      >
-                        <UserRound className="w-3.5 h-3.5" />
-                        Abrir ficha
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenPatient(appt.patientId)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[#0F766E] hover:text-[#115E59] whitespace-nowrap shrink-0"
+                        >
+                          <UserRound className="w-3.5 h-3.5" />
+                          Abrir ficha
+                        </button>
+                      </div>
+
+                      {!isCanceled && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void updateAppointment(appt.id, {
+                              status: appt.status === 'Realizada' ? 'Confirmada' : 'Realizada',
+                            })
+                          }
+                          className={`w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
+                            appt.status === 'Realizada'
+                              ? 'bg-white border border-emerald-600 text-[#15803D] hover:bg-emerald-50'
+                              : 'bg-[#0F766E] text-white hover:bg-[#115E59]'
+                          }`}
+                        >
+                          <BrandLogo
+                            variant={appt.status === 'Realizada' ? 'light' : 'dark'}
+                            size="btn"
+                            showWordmark={false}
+                          />
+                          {appt.status === 'Realizada' ? 'Sesión completada' : 'Marcar completada'}
+                        </button>
+                      )}
                     </div>
                   </article>
                 );
@@ -872,8 +898,9 @@ export function MonthlyCalendar({ onOpenPatient }: MonthlyCalendarProps) {
                 <button
                   type="submit"
                   disabled={isSubmitting || patients.length === 0}
-                  className="px-4 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#115E59] transition-colors disabled:opacity-50"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#115E59] transition-colors disabled:opacity-50"
                 >
+                  <BrandLogo variant="dark" size="btn" showWordmark={false} />
                   {isSubmitting ? 'Guardando...' : 'Guardar agendamiento'}
                 </button>
               </div>

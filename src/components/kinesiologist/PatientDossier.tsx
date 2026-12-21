@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Bar,
+  BarChart,
   CartesianGrid,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -11,19 +14,33 @@ import {
 import {
   ArrowLeft,
   Bell,
+  Check,
+  CheckCircle2,
   ClipboardCheck,
+  Clock,
+  Copy,
+  Droplets,
   Dumbbell,
   FileText,
+  Flame,
+  Gauge,
+  HeartPulse,
   Plus,
+  RefreshCw,
   Smartphone,
   Trash2,
+  X,
+  Zap,
 } from 'lucide-react';
 import { useClinicalStore } from '../../context/ClinicalStoreContext';
+import { BrandLogo } from '../BrandLogo';
 import { PatientEvaluationTab } from './PatientEvaluationTab';
 import { PatientExercisesTab } from './PatientExercisesTab';
+import { PatientJumpTestsTab } from './PatientJumpTestsTab';
 import { PatientSessionsTab } from './PatientSessionsTab';
 import { InteractiveBodySilhouetteCard } from '../patient/BodySilhouetteCard';
 import type {
+  AppointmentModality,
   DayShort,
   ExerciseLocation,
   Patient,
@@ -33,24 +50,40 @@ import type {
   SelectableZoneId,
 } from '../../types/clinical';
 import {
+  SESSION_THERAPY_OPTIONS,
   VALID_DAYS,
+  WELLNESS_DIMENSIONS,
+  buildDailyReadinessTrend,
   calculateAgeFromBirthDate,
   calculateBmi,
+  calculateInternalLoadAu,
   calculatePainTrend,
   calculatePatientSessionMetrics,
+  calculateWaterGoalMl,
   describeEvaSeverity,
+  describeHydrationStatus,
+  describeInternalLoadZone,
+  describeRpeLevel,
+  describeWellnessStatus,
   formatBirthDateDisplayEs,
   formatIsoDate,
+  formatLitersEs,
   formatShortDateEs,
   formatTreatmentAreasSummary,
+  getCheckInForDate,
+  getEffectiveRpeForDate,
+  getLatestDailyCheckIn,
   inferPatientSex,
+  resolveLatestSessionInternalLoad,
   resolvePatientTreatmentZones,
   resolveSyncedPatientDiagnoses,
   toggleTreatmentZone,
+  validateEvolutionInput,
   validateReminderInput,
 } from '../../utils/clinicalMath';
+import { buildPatientDirectAccessUrl } from '../../utils/patientAccess';
 
-type DossierTab = 'evaluations' | 'evolutions' | 'exercises' | 'progress';
+type DossierTab = 'evaluations' | 'evolutions' | 'exercises' | 'jumps' | 'progress';
 
 interface PatientDossierProps {
   patient: Patient;
@@ -64,18 +97,29 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
     getExercises,
     getEvolutions,
     getEvaluations,
+    getJumpAssessments,
     getWorkoutLogs,
     getReminders,
+    getDailyCheckIns,
     updatePatient,
     addExercise,
     updateExercise,
     addEvolution,
+    updateEvolution,
     deleteEvolution,
     addEvaluation,
+    addJumpAssessment,
+    deleteJumpAssessment,
     addReminder,
     toggleReminder,
     deleteReminder,
+    updateAppointment,
+    ensurePatientAccessPass,
+    regeneratePatientAccessCode,
   } = useClinicalStore();
+
+  const [accessLinkCopied, setAccessLinkCopied] = useState(false);
+  const [regeneratingCode, setRegeneratingCode] = useState(false);
 
   const [activeTab, setActiveTab] = useState<DossierTab>('evaluations');
   const todayIso = useMemo(() => formatIsoDate(new Date()), []);
@@ -85,17 +129,122 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
   const [heightInput, setHeightInput] = useState('');
   const [bodyMetricsError, setBodyMetricsError] = useState<string | null>(null);
 
+  // Quick "Completar sesión de hoy" modal state
+  const [showTodaySessionModal, setShowTodaySessionModal] = useState(false);
+  const [todaySessionDuration, setTodaySessionDuration] = useState('45');
+  const [todaySessionModality, setTodaySessionModality] = useState<AppointmentModality>('Consulta');
+  const [todaySessionPainEva, setTodaySessionPainEva] = useState('2');
+  const [todaySessionTherapies, setTodaySessionTherapies] = useState<string[]>([
+    'Ejercicio terapéutico',
+  ]);
+  const [todaySessionNotes, setTodaySessionNotes] = useState('');
+  const [todaySessionError, setTodaySessionError] = useState<string | null>(null);
+  const [isSavingTodaySession, setIsSavingTodaySession] = useState(false);
+  const [todaySessionNotice, setTodaySessionNotice] = useState<string | null>(null);
+
   useEffect(() => {
     setActiveTab('evaluations');
     setEditingBodyMetrics(false);
     setBodyMetricsError(null);
+    setShowTodaySessionModal(false);
+    setTodaySessionError(null);
+    setTodaySessionNotice(null);
+    setAccessLinkCopied(false);
   }, [patient.id]);
+
+  const handleCopyDirectAccessLink = async () => {
+    try {
+      await ensurePatientAccessPass(patient.id);
+      const directUrl = buildPatientDirectAccessUrl(patient.documentId, patient.accessCode);
+      const shareText = `Acceso App Franco R López Kinesiología\nEnlace directo: ${directUrl}\nRUT: ${patient.documentId}\nCódigo: ${patient.accessCode}`;
+      await navigator.clipboard.writeText(shareText);
+      setAccessLinkCopied(true);
+      window.setTimeout(() => setAccessLinkCopied(false), 3500);
+    } catch {
+      // Fallback: copy raw URL if clipboard API fails or throws
+    }
+  };
+
+  const handleRegenerateAccessCode = async () => {
+    setRegeneratingCode(true);
+    try {
+      await regeneratePatientAccessCode(patient.id);
+      setAccessLinkCopied(false);
+    } finally {
+      setRegeneratingCode(false);
+    }
+  };
 
   const exercises = getExercises(patient.id);
   const evolutions = getEvolutions(patient.id);
   const evaluations = getEvaluations(patient.id);
+  const jumpAssessments = getJumpAssessments(patient.id);
   const workoutLogs = getWorkoutLogs(patient.id);
   const reminders = getReminders(patient.id);
+  const dailyCheckIns = getDailyCheckIns(patient.id);
+  const waterGoalMl = useMemo(
+    () => calculateWaterGoalMl(patient.weightKg),
+    [patient.weightKg],
+  );
+  const waterGoalLiters = Number((waterGoalMl / 1000).toFixed(2));
+  const todayCheckIn = useMemo(
+    () => getCheckInForDate(dailyCheckIns, todayIso),
+    [dailyCheckIns, todayIso],
+  );
+  const latestCheckIn = useMemo(
+    () => getLatestDailyCheckIn(dailyCheckIns),
+    [dailyCheckIns],
+  );
+  const readinessTrend = useMemo(
+    () => buildDailyReadinessTrend(dailyCheckIns, workoutLogs, waterGoalMl, 14, evolutions),
+    [dailyCheckIns, workoutLogs, waterGoalMl, evolutions],
+  );
+  const todayEvolution = useMemo(
+    () =>
+      [...evolutions]
+        .filter((e) => e.date === todayIso)
+        .sort((a, b) => b.sessionNumber - a.sessionNumber)[0] ?? null,
+    [evolutions, todayIso],
+  );
+  const todayAppointment = useMemo(
+    () =>
+      appointments.find(
+        (a) => a.patientId === patient.id && a.date === todayIso && a.status !== 'Cancelada',
+      ) ?? null,
+    [appointments, patient.id, todayIso],
+  );
+  const nextSessionNumber = useMemo(
+    () => (evolutions.length > 0 ? Math.max(...evolutions.map((e) => e.sessionNumber)) + 1 : 1),
+    [evolutions],
+  );
+  const todayRpe = useMemo(
+    () => getEffectiveRpeForDate(dailyCheckIns, workoutLogs, todayIso),
+    [dailyCheckIns, workoutLogs, todayIso],
+  );
+  const latestInternalLoad = useMemo(
+    () => resolveLatestSessionInternalLoad(dailyCheckIns, evolutions, workoutLogs, todayIso),
+    [dailyCheckIns, evolutions, workoutLogs, todayIso],
+  );
+  const latestWellnessStatus = useMemo(
+    () =>
+      typeof latestCheckIn?.wellnessTotal === 'number'
+        ? describeWellnessStatus(latestCheckIn.wellnessTotal)
+        : null,
+    [latestCheckIn?.wellnessTotal],
+  );
+  const latestRpeMeta = useMemo(
+    () =>
+      typeof latestCheckIn?.rpe === 'number' ? describeRpeLevel(latestCheckIn.rpe) : null,
+    [latestCheckIn?.rpe],
+  );
+  const todayHydration = useMemo(
+    () =>
+      describeHydrationStatus(
+        todayCheckIn?.waterMl ?? 0,
+        todayCheckIn?.waterGoalMl ?? waterGoalMl,
+      ),
+    [todayCheckIn?.waterMl, todayCheckIn?.waterGoalMl, waterGoalMl],
+  );
 
   const sessionMetrics = useMemo(
     () =>
@@ -255,6 +404,119 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
     [workoutLogs],
   );
 
+  const openTodaySessionModal = () => {
+    setTodaySessionDuration(
+      String(
+        todayEvolution?.workDurationMinutes ??
+          todayAppointment?.durationMinutes ??
+          45,
+      ),
+    );
+    setTodaySessionModality(
+      todayEvolution?.modality ?? todayAppointment?.modality ?? 'Consulta',
+    );
+    setTodaySessionPainEva(String(todayEvolution?.painEva ?? 2));
+    setTodaySessionTherapies(
+      todayEvolution?.therapiesUsed && todayEvolution.therapiesUsed.length > 0
+        ? todayEvolution.therapiesUsed
+        : ['Ejercicio terapéutico'],
+    );
+    setTodaySessionNotes(todayEvolution?.treatmentPerformed ?? '');
+    setTodaySessionError(null);
+    setShowTodaySessionModal(true);
+  };
+
+  const toggleTodaySessionTherapy = (therapy: string) => {
+    setTodaySessionTherapies((prev) =>
+      prev.includes(therapy) ? prev.filter((item) => item !== therapy) : [...prev, therapy],
+    );
+  };
+
+  const todayModalDurationNum = useMemo(() => {
+    const trimmed = todaySessionDuration.trim();
+    if (!trimmed) return undefined;
+    const num = Number(trimmed);
+    return Number.isFinite(num) ? num : undefined;
+  }, [todaySessionDuration]);
+
+  const todayModalPreviewLoadAu = useMemo(
+    () => calculateInternalLoadAu(todayRpe, todayModalDurationNum),
+    [todayRpe, todayModalDurationNum],
+  );
+  const todayModalPreviewZone = useMemo(
+    () => (todayModalPreviewLoadAu !== null ? describeInternalLoadZone(todayModalPreviewLoadAu) : null),
+    [todayModalPreviewLoadAu],
+  );
+
+  const handleSaveTodaySession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const durationNum = todaySessionDuration.trim() ? Number(todaySessionDuration) : NaN;
+    if (!Number.isFinite(durationNum) || durationNum < 5 || durationNum > 240) {
+      setTodaySessionError('Ingresa un tiempo de trabajo válido entre 5 y 240 minutos.');
+      return;
+    }
+
+    const painNum = Number(todaySessionPainEva);
+    const cleanedTherapies = todaySessionTherapies.map((t) => t.trim()).filter(Boolean);
+    const sessionNum = todayEvolution?.sessionNumber ?? nextSessionNumber;
+
+    const err = validateEvolutionInput({
+      date: todayIso,
+      sessionNumber: sessionNum,
+      workDurationMinutes: Math.round(durationNum),
+      painEva: painNum,
+      therapiesUsed: cleanedTherapies,
+      mobilityNotes: todayEvolution?.mobilityNotes ?? '',
+      treatmentPerformed: todaySessionNotes.trim(),
+    });
+
+    if (err) {
+      setTodaySessionError(err);
+      return;
+    }
+
+    setTodaySessionError(null);
+    setIsSavingTodaySession(true);
+    try {
+      const roundedDuration = Math.round(durationNum);
+      if (todayEvolution) {
+        await updateEvolution(patient.id, todayEvolution.id, {
+          modality: todaySessionModality,
+          workDurationMinutes: roundedDuration,
+          painEva: painNum,
+          therapiesUsed: cleanedTherapies,
+          treatmentPerformed: todaySessionNotes.trim(),
+        });
+      } else {
+        await addEvolution(patient.id, {
+          date: todayIso,
+          sessionNumber: sessionNum,
+          modality: todaySessionModality,
+          workDurationMinutes: roundedDuration,
+          painEva: painNum,
+          therapiesUsed: cleanedTherapies.length > 0 ? cleanedTherapies : undefined,
+          mobilityNotes: '',
+          treatmentPerformed: todaySessionNotes.trim(),
+        });
+      }
+
+      if (todayAppointment && todayAppointment.status !== 'Realizada') {
+        await updateAppointment(todayAppointment.id, { status: 'Realizada' });
+      }
+
+      const computedLoad = calculateInternalLoadAu(todayRpe, roundedDuration);
+      setShowTodaySessionModal(false);
+      setTodaySessionNotice(
+        computedLoad !== null && todayRpe !== null
+          ? `Sesión de hoy guardada (${roundedDuration} min) · Carga interna generada: ${computedLoad} UA (RPE ${todayRpe}/10 × ${roundedDuration} min).`
+          : `Sesión de hoy guardada (${roundedDuration} min) · La carga interna se generará automáticamente cuando el paciente responda su RPE hoy.`,
+      );
+      window.setTimeout(() => setTodaySessionNotice(null), 6000);
+    } finally {
+      setIsSavingTodaySession(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Patient Clinical Header */}
@@ -270,15 +532,58 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
             Volver a base de pacientes
           </button>
 
-          <button
-            type="button"
-            onClick={() => onOpenPatientApp(patient.id)}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-medium hover:bg-[#115E59] transition-colors whitespace-nowrap shrink-0"
-          >
-            <Smartphone className="w-3.5 h-3.5" />
-            Ver App Paciente (Conectada)
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="complete-today-session-btn"
+              onClick={openTodaySessionModal}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                todayEvolution
+                  ? 'bg-emerald-50 border border-emerald-300 text-[#15803D] hover:bg-emerald-100'
+                  : 'bg-[#18181B] text-white hover:bg-slate-800'
+              }`}
+            >
+              {todayEvolution ? (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Sesión de hoy ({todayEvolution.workDurationMinutes ?? '—'} min)
+                </>
+              ) : (
+                <>
+                  <Clock className="w-3.5 h-3.5" />
+                  Completar sesión de hoy
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenPatientApp(patient.id)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-medium hover:bg-[#115E59] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              Ver App Paciente (Conectada)
+            </button>
+          </div>
         </div>
+
+        {todaySessionNotice && (
+          <div
+            role="status"
+            data-testid="today-session-saved-notice"
+            className="mx-5 sm:mx-6 mt-4 px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-medium text-[#15803D] flex items-center justify-between gap-2"
+          >
+            <span>{todaySessionNotice}</span>
+            <button
+              type="button"
+              onClick={() => setTodaySessionNotice(null)}
+              aria-label="Cerrar aviso"
+              className="text-emerald-700 hover:text-emerald-900"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Patient Identity, Demographics & Interactive Anatomical Silhouette */}
         <div className="p-5 sm:p-6 space-y-5">
@@ -378,9 +683,41 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
                 </dd>
               </div>
               <div>
-                <dt className="text-xs text-slate-500">Código app</dt>
-                <dd className="text-sm font-mono tabular-nums font-medium text-[#18181B] mt-0.5">
-                  {patient.accessCode}
+                <dt className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                  <span>Código app (sin correo)</span>
+                  <button
+                    type="button"
+                    disabled={regeneratingCode}
+                    onClick={() => void handleRegenerateAccessCode()}
+                    title="Generar nuevo código de acceso"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#18181B] disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${regeneratingCode ? 'animate-spin' : ''}`} />
+                    Nuevo
+                  </button>
+                </dt>
+                <dd className="mt-0.5 flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-mono tabular-nums font-semibold text-[#18181B]">
+                    {patient.accessCode}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="copy-patient-access-link-btn"
+                    onClick={() => void handleCopyDirectAccessLink()}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-teal-200 bg-teal-50/70 text-[11px] font-medium text-[#0F766E] hover:bg-teal-100/70 transition-colors cursor-pointer"
+                  >
+                    {accessLinkCopied ? (
+                      <>
+                        <Check className="w-3 h-3" />
+                        Copiado
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        Copiar acceso
+                      </>
+                    )}
+                  </button>
                 </dd>
               </div>
 
@@ -649,6 +986,7 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
             { id: 'evaluations', label: 'Evaluación', icon: ClipboardCheck, count: evaluations.length },
             { id: 'evolutions', label: 'Registro de Sesiones', icon: FileText, count: evolutions.length },
             { id: 'exercises', label: 'Ejercicios (Casa / Gym)', icon: Dumbbell, count: exercises.length },
+            { id: 'jumps', label: 'Test de Saltos', icon: Zap, count: jumpAssessments.length },
             { id: 'progress', label: 'Progreso y Recordatorios', icon: Bell, count: reminders.length },
           ] as const
         ).map((tab) => {
@@ -690,6 +1028,8 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
           patient={patient}
           evolutions={evolutions}
           prescribedExercises={exercises}
+          dailyCheckIns={dailyCheckIns}
+          workoutLogs={workoutLogs}
           onAddSession={(data) => addEvolution(patient.id, data)}
           onDeleteSession={(evolutionId) => deleteEvolution(patient.id, evolutionId)}
         />
@@ -701,6 +1041,16 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
           patient={patient}
           evaluations={evaluations}
           onAddEvaluation={(data) => addEvaluation(patient.id, data)}
+        />
+      )}
+
+      {/* TAB 3.5: JUMP & POWER TESTS */}
+      {activeTab === 'jumps' && (
+        <PatientJumpTestsTab
+          patient={patient}
+          records={jumpAssessments}
+          onAddRecord={(data) => addJumpAssessment(patient.id, data)}
+          onDeleteRecord={(recordId) => deleteJumpAssessment(patient.id, recordId)}
         />
       )}
 
@@ -741,6 +1091,282 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
                       />
                     </LineChart>
                   </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+
+            {/* Daily Readiness Monitoring: Test Wellness, RPE & Hydration */}
+            <div
+              data-testid="dossier-readiness-panel"
+              className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+            >
+              <div>
+                <h2 className="font-display text-base font-semibold text-[#18181B]">
+                  Monitoreo diario: Wellness, Esfuerzo (RPE) e Hidratación
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Respuestas sincronizadas desde Mi Rutina en la app del paciente.
+                </p>
+              </div>
+
+              {/* 4 Clinical Readiness KPIs (Wellness, RPE, Carga Interna & Hydration) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5">
+                  <div className="flex items-center justify-between text-xs text-slate-500">
+                    <span>Test Wellness</span>
+                    <HeartPulse className="w-3.5 h-3.5 text-[#0F766E]" />
+                  </div>
+                  {typeof latestCheckIn?.wellnessTotal === 'number' && latestWellnessStatus ? (
+                    <>
+                      <p className="font-mono tabular-nums text-lg font-bold text-[#18181B] mt-1">
+                        {latestCheckIn.wellnessTotal}
+                        <span className="text-xs font-normal text-slate-400">/25</span>
+                      </p>
+                      <p
+                        className={`text-xs font-semibold mt-0.5 ${
+                          latestWellnessStatus.tone === 'emerald'
+                            ? 'text-[#15803D]'
+                            : latestWellnessStatus.tone === 'amber'
+                              ? 'text-[#B45309]'
+                              : 'text-[#B91C1C]'
+                        }`}
+                      >
+                        {latestWellnessStatus.label} · {formatShortDateEs(latestCheckIn.date)}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-xs text-slate-400 mt-2">Sin registro</p>
+                  )}
+                </div>
+
+                <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5">
+                  <div className="flex items-center justify-between text-xs text-slate-500">
+                    <span>Esfuerzo (RPE)</span>
+                    <Gauge className="w-3.5 h-3.5 text-[#B45309]" />
+                  </div>
+                  {typeof latestCheckIn?.rpe === 'number' && latestRpeMeta ? (
+                    <>
+                      <p className="font-mono tabular-nums text-lg font-bold text-[#18181B] mt-1">
+                        {latestCheckIn.rpe}
+                        <span className="text-xs font-normal text-slate-400">/10</span>
+                      </p>
+                      <p className="text-xs font-medium text-slate-600 mt-0.5">
+                        {latestRpeMeta.label} · {formatShortDateEs(latestCheckIn.date)}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-xs text-slate-400 mt-2">Sin registro</p>
+                  )}
+                </div>
+
+                <div
+                  data-testid="dossier-internal-load-kpi"
+                  className="rounded-xl bg-amber-50/70 border border-amber-200/90 p-3.5"
+                >
+                  <div className="flex items-center justify-between text-xs text-[#92400E] font-medium">
+                    <span>Carga interna</span>
+                    <Flame className="w-3.5 h-3.5 text-[#D97706]" />
+                  </div>
+                  {latestInternalLoad ? (
+                    <>
+                      <p className="font-mono tabular-nums text-lg font-bold text-[#18181B] mt-1">
+                        {latestInternalLoad.loadAu}
+                        <span className="text-xs font-semibold text-[#92400E] ml-1">UA</span>
+                      </p>
+                      <p className="text-[11px] font-medium text-slate-600 mt-0.5 font-mono tabular-nums">
+                        RPE {latestInternalLoad.rpe} × {latestInternalLoad.workDurationMinutes} min ·{' '}
+                        {latestInternalLoad.isToday ? 'Hoy' : formatShortDateEs(latestInternalLoad.date)}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-xs text-slate-500 mt-2">
+                      Completa sesión + RPE
+                    </p>
+                  )}
+                </div>
+
+                <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5">
+                  <div className="flex items-center justify-between text-xs text-slate-500">
+                    <span>Hidratación hoy</span>
+                    <Droplets className="w-3.5 h-3.5 text-sky-600" />
+                  </div>
+                  <p className="font-mono tabular-nums text-lg font-bold text-[#18181B] mt-1">
+                    {formatLitersEs(todayCheckIn?.waterMl ?? 0)}
+                    <span className="text-xs font-normal text-slate-400">
+                      {' '}/ {formatLitersEs(todayCheckIn?.waterGoalMl ?? waterGoalMl)}
+                    </span>
+                  </p>
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <div className="flex-1 h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${
+                          todayHydration.tone === 'emerald'
+                            ? 'bg-emerald-500'
+                            : todayHydration.tone === 'sky'
+                              ? 'bg-sky-500'
+                              : 'bg-amber-400'
+                        }`}
+                        style={{ width: `${todayHydration.percent}%` }}
+                      />
+                    </div>
+                    <span className="text-[11px] font-semibold text-slate-600 shrink-0">
+                      {todayHydration.label}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Latest Wellness 5-dimension breakdown */}
+              {latestCheckIn?.wellness && (
+                <div className="grid grid-cols-5 gap-2">
+                  {WELLNESS_DIMENSIONS.map((dim) => (
+                    <div
+                      key={dim.key}
+                      className="rounded-lg border border-slate-100 bg-slate-50/70 px-2 py-1.5 text-center"
+                    >
+                      <p className="text-[10.5px] text-slate-500 truncate">{dim.shortLabel}</p>
+                      <p className="font-mono tabular-nums text-xs font-bold text-[#18181B] mt-0.5">
+                        {latestCheckIn.wellness?.[dim.key] ?? 0}/5
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Wellness & RPE Dual-Axis Chart */}
+              {readinessTrend.some((p) => p.wellnessTotal !== null || p.rpe !== null) ? (
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <p className="text-xs font-semibold text-[#18181B]">
+                      Evolución Test Wellness (5–25) vs RPE (1–10)
+                    </p>
+                    <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-0.5 bg-[#0F766E]" aria-hidden="true" />
+                        Wellness
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-0.5 bg-[#D97706]" aria-hidden="true" />
+                        RPE
+                      </span>
+                    </div>
+                  </div>
+                  <div className="h-48 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart
+                        data={readinessTrend}
+                        margin={{ top: 6, right: 4, left: -18, bottom: 0 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                        <XAxis dataKey="label" tick={{ fill: '#64748B', fontSize: 11 }} tickLine={false} />
+                        <YAxis
+                          yAxisId="wellness"
+                          domain={[5, 25]}
+                          ticks={[5, 10, 15, 20, 25]}
+                          tick={{ fill: '#0F766E', fontSize: 11 }}
+                          tickLine={false}
+                          axisLine={false}
+                        />
+                        <YAxis
+                          yAxisId="rpe"
+                          orientation="right"
+                          domain={[0, 10]}
+                          ticks={[0, 2, 4, 6, 8, 10]}
+                          tick={{ fill: '#D97706', fontSize: 11 }}
+                          tickLine={false}
+                          axisLine={false}
+                        />
+                        <Tooltip
+                          formatter={(val, name) =>
+                            name === 'wellnessTotal'
+                              ? [`${val ?? '—'}/25`, 'Wellness']
+                              : [`${val ?? '—'}/10`, 'RPE']
+                          }
+                          contentStyle={{ borderRadius: '10px', borderColor: '#E2E8F0', fontSize: '12px' }}
+                        />
+                        <Line
+                          yAxisId="wellness"
+                          type="monotone"
+                          dataKey="wellnessTotal"
+                          name="wellnessTotal"
+                          stroke="#0F766E"
+                          strokeWidth={2.5}
+                          dot={{ r: 3.5, fill: '#0F766E' }}
+                          connectNulls
+                          isAnimationActive={false}
+                        />
+                        <Line
+                          yAxisId="rpe"
+                          type="monotone"
+                          dataKey="rpe"
+                          name="rpe"
+                          stroke="#D97706"
+                          strokeWidth={2}
+                          strokeDasharray="4 3"
+                          dot={{ r: 3.5, fill: '#D97706' }}
+                          connectNulls
+                          isAnimationActive={false}
+                        />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500 py-4 text-center">
+                  El paciente aún no registra respuestas de Wellness o RPE.
+                </p>
+              )}
+
+              {/* Daily Hydration History Bar Chart */}
+              {readinessTrend.some((p) => p.waterMl > 0) && (
+                <div className="pt-3 border-t border-slate-100">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <p className="text-xs font-semibold text-[#18181B]">
+                      Hidratación diaria (Litros)
+                    </p>
+                    <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                      Meta: {formatLitersEs(waterGoalMl)}
+                    </span>
+                  </div>
+                  <div className="h-40 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={readinessTrend}
+                        margin={{ top: 6, right: 12, left: -18, bottom: 0 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                        <XAxis dataKey="label" tick={{ fill: '#64748B', fontSize: 11 }} tickLine={false} />
+                        <YAxis
+                          domain={[0, Math.max(3, Math.ceil(waterGoalLiters + 0.5))]}
+                          tick={{ fill: '#64748B', fontSize: 11 }}
+                          tickLine={false}
+                          axisLine={false}
+                          unit="L"
+                        />
+                        <Tooltip
+                          cursor={{ fill: 'rgba(2, 132, 199, 0.06)' }}
+                          formatter={(val) => [
+                            `${Number(val ?? 0).toFixed(2).replace('.', ',')} L`,
+                            'Hidratación',
+                          ]}
+                          contentStyle={{ borderRadius: '10px', borderColor: '#E2E8F0', fontSize: '12px' }}
+                        />
+                        <ReferenceLine
+                          y={waterGoalLiters}
+                          stroke="#0F766E"
+                          strokeDasharray="4 4"
+                          strokeWidth={1.5}
+                        />
+                        <Bar
+                          dataKey="waterLiters"
+                          fill="#0284C7"
+                          radius={[5, 5, 0, 0]}
+                          maxBarSize={28}
+                          isAnimationActive={false}
+                        />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
                 </div>
               )}
             </div>
@@ -947,6 +1573,250 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
             )}
           </div>
         </section>
+      )}
+
+      {/* Quick Modal: Completar sesión de hoy (with Tiempo de trabajo & automatic Carga interna) */}
+      {showTodaySessionModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="today-session-modal-title"
+          data-testid="complete-today-session-modal"
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowTodaySessionModal(false);
+              setTodaySessionError(null);
+            }
+          }}
+        >
+          <form
+            onSubmit={handleSaveTodaySession}
+            noValidate
+            className="bg-white w-full sm:max-w-lg max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-5"
+          >
+            <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-200">
+              <div className="flex items-center gap-2.5">
+                <span className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
+                  <Clock className="w-4 h-4" />
+                </span>
+                <div>
+                  <h2
+                    id="today-session-modal-title"
+                    className="font-display text-lg font-bold text-[#18181B]"
+                  >
+                    {todayEvolution ? 'Editar sesión de hoy' : 'Completar sesión de hoy'}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {patient.fullName} · {formatShortDateEs(todayIso)} (Sesión #
+                    {todayEvolution?.sessionNumber ?? nextSessionNumber})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowTodaySessionModal(false);
+                  setTodaySessionError(null);
+                }}
+                aria-label="Cerrar ventana"
+                className="p-2 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {todaySessionError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-[#B91C1C]"
+              >
+                {todaySessionError}
+              </div>
+            )}
+
+            {/* Work Duration Input + Quick Presets */}
+            <div className="space-y-2">
+              <label
+                htmlFor="quick-today-duration"
+                className="block text-xs font-semibold text-[#18181B]"
+              >
+                Tiempo de trabajo de la sesión (minutos) *
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  id="quick-today-duration"
+                  data-testid="today-session-duration-input"
+                  type="number"
+                  min={5}
+                  max={240}
+                  step={5}
+                  value={todaySessionDuration}
+                  onChange={(e) => setTodaySessionDuration(e.target.value)}
+                  className="w-28 px-3 py-2 text-base font-mono tabular-nums font-bold border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[30, 45, 50, 60, 75].map((mins) => {
+                    const active = Number(todaySessionDuration) === mins;
+                    return (
+                      <button
+                        key={mins}
+                        type="button"
+                        onClick={() => setTodaySessionDuration(String(mins))}
+                        className={`px-2.5 py-2 rounded-xl border text-xs font-mono tabular-nums font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {mins}m
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Highlighted Live Internal Load Preview */}
+            <div
+              data-testid="today-session-load-preview"
+              className="rounded-xl bg-amber-50/80 border border-amber-200 p-4 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#92400E]">
+                  <Flame className="w-3.5 h-3.5 text-[#D97706]" />
+                  Carga interna de la sesión (automática)
+                </span>
+                {todayModalPreviewZone && (
+                  <span className="px-2 py-0.5 rounded-md bg-white border border-amber-200 text-[11px] font-semibold text-[#92400E]">
+                    {todayModalPreviewZone.label}
+                  </span>
+                )}
+              </div>
+
+              {todayModalPreviewLoadAu !== null && todayRpe !== null && todayModalDurationNum ? (
+                <div className="flex flex-wrap items-baseline justify-between gap-2 pt-0.5">
+                  <p className="font-mono tabular-nums text-2xl font-bold text-[#18181B]">
+                    {todayModalPreviewLoadAu}{' '}
+                    <span className="text-sm font-semibold text-[#92400E]">UA</span>
+                  </p>
+                  <p className="font-mono tabular-nums text-xs font-medium text-slate-700">
+                    RPE hoy {todayRpe}/10 × {Math.round(todayModalDurationNum)} min
+                  </p>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-700 leading-relaxed">
+                  El paciente aún no responde su Test RPE hoy. Al guardar{' '}
+                  <span className="font-mono font-semibold">
+                    {todayModalDurationNum ? `${Math.round(todayModalDurationNum)} min` : 'el tiempo'}
+                  </span>
+                  , la carga interna se calculará automáticamente en su cuadro de RPE apenas lo responda.
+                </p>
+              )}
+            </div>
+
+            {/* Modality & Pain EVA */}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="quick-today-modality" className="block text-xs font-medium text-slate-700 mb-1">
+                  Modalidad
+                </label>
+                <select
+                  id="quick-today-modality"
+                  value={todaySessionModality}
+                  onChange={(e) => setTodaySessionModality(e.target.value as AppointmentModality)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-xl"
+                >
+                  <option value="Consulta">En consulta</option>
+                  <option value="Domicilio">A domicilio</option>
+                  <option value="Online">Online</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="quick-today-eva" className="block text-xs font-medium text-slate-700 mb-1">
+                  Dolor EVA (0–10)
+                </label>
+                <input
+                  id="quick-today-eva"
+                  type="number"
+                  min={0}
+                  max={10}
+                  value={todaySessionPainEva}
+                  onChange={(e) => setTodaySessionPainEva(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-xl"
+                />
+              </div>
+            </div>
+
+            {/* Quick Therapy Selection */}
+            <div className="space-y-2">
+              <span className="block text-xs font-medium text-slate-700">
+                Terapias aplicadas en sesión
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {SESSION_THERAPY_OPTIONS.slice(0, 6).map((therapy) => {
+                  const selected = todaySessionTherapies.includes(therapy);
+                  return (
+                    <button
+                      key={therapy}
+                      type="button"
+                      onClick={() => toggleTodaySessionTherapy(therapy)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-teal-50 border-[#0F766E] text-[#0F766E]'
+                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {selected && <Check className="w-3 h-3" />}
+                      {therapy}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Optional Brief Summary */}
+            <div>
+              <label htmlFor="quick-today-notes" className="block text-xs font-medium text-slate-700 mb-1">
+                Resumen breve de la sesión (opcional)
+              </label>
+              <textarea
+                id="quick-today-notes"
+                rows={2}
+                value={todaySessionNotes}
+                onChange={(e) => setTodaySessionNotes(e.target.value)}
+                placeholder="Ej. Progresión de fuerza unilateral y control motor sin dolor."
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl"
+              />
+            </div>
+
+            <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowTodaySessionModal(false);
+                  setTodaySessionError(null);
+                }}
+                className="px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                data-testid="save-today-session-btn"
+                disabled={isSavingTodaySession}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#115E59] disabled:opacity-60 cursor-pointer"
+              >
+                <BrandLogo variant="dark" size="btn" showWordmark={false} />
+                {isSavingTodaySession
+                  ? 'Guardando...'
+                  : todayEvolution
+                    ? 'Actualizar sesión de hoy'
+                    : 'Guardar sesión de hoy'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

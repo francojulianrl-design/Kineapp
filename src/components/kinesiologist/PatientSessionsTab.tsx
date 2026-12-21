@@ -1,19 +1,25 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, Check, Dumbbell, Plus, Sparkles, Trash2 } from 'lucide-react';
-import { EXERCISE_TEMPLATES } from '../../data/seedData';
+import { Calendar, Check, Clock, Dumbbell, Flame, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { BrandLogo } from '../BrandLogo';
+import { EXERCISE_TEMPLATES } from '../../data/exerciseTemplates';
 import type {
   AppointmentModality,
   ClinicalEvolution,
+  DailyCheckIn,
   Patient,
   PrescribedExercise,
   SessionExerciseEntry,
+  WorkoutLog,
 } from '../../types/clinical';
 import {
   DEFAULT_PLAN_SESSIONS,
   SESSION_THERAPY_OPTIONS,
+  calculateInternalLoadAu,
   describeEvaSeverity,
+  describeInternalLoadZone,
   formatIsoDate,
   formatShortDateEs,
+  getEffectiveRpeForDate,
   validateEvolutionInput,
 } from '../../utils/clinicalMath';
 
@@ -21,6 +27,8 @@ interface PatientSessionsTabProps {
   patient: Patient;
   evolutions: ClinicalEvolution[];
   prescribedExercises: PrescribedExercise[];
+  dailyCheckIns?: DailyCheckIn[];
+  workoutLogs?: WorkoutLog[];
   onAddSession: (
     data: Omit<ClinicalEvolution, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
   ) => Promise<void>;
@@ -58,10 +66,19 @@ function modalityLabel(modality?: AppointmentModality): string | null {
   return null;
 }
 
+function loadZoneBadgeClasses(tone: 'sky' | 'teal' | 'amber' | 'rose'): string {
+  if (tone === 'sky') return 'bg-sky-50 border-sky-200 text-sky-800';
+  if (tone === 'teal') return 'bg-teal-50 border-teal-200 text-[#0F766E]';
+  if (tone === 'amber') return 'bg-amber-50 border-amber-200 text-[#92400E]';
+  return 'bg-rose-50 border-rose-200 text-[#B91C1C]';
+}
+
 export function PatientSessionsTab({
   patient,
   evolutions,
   prescribedExercises,
+  dailyCheckIns = [],
+  workoutLogs = [],
   onAddSession,
   onDeleteSession,
 }: PatientSessionsTabProps) {
@@ -85,6 +102,7 @@ export function PatientSessionsTab({
   const [date, setDate] = useState(todayIso);
   const [sessionNumber, setSessionNumber] = useState(String(nextSessionNumber));
   const [modality, setModality] = useState<AppointmentModality>('Consulta');
+  const [workDurationMinutes, setWorkDurationMinutes] = useState('45');
   const [painEva, setPainEva] = useState('2');
   const [therapiesUsed, setTherapiesUsed] = useState<string[]>([]);
   const [customTherapy, setCustomTherapy] = useState('');
@@ -95,11 +113,31 @@ export function PatientSessionsTab({
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
+  const formDateRpe = useMemo(
+    () => getEffectiveRpeForDate(dailyCheckIns, workoutLogs, date),
+    [dailyCheckIns, workoutLogs, date],
+  );
+  const parsedFormDuration = useMemo(() => {
+    const trimmed = workDurationMinutes.trim();
+    if (!trimmed) return undefined;
+    const num = Number(trimmed);
+    return Number.isFinite(num) ? num : undefined;
+  }, [workDurationMinutes]);
+  const formPreviewLoadAu = useMemo(
+    () => calculateInternalLoadAu(formDateRpe, parsedFormDuration),
+    [formDateRpe, parsedFormDuration],
+  );
+  const formPreviewZone = useMemo(
+    () => (formPreviewLoadAu !== null ? describeInternalLoadZone(formPreviewLoadAu) : null),
+    [formPreviewLoadAu],
+  );
+
   useEffect(() => {
     setShowForm(false);
     setDate(todayIso);
     setSessionNumber(String(nextSessionNumber));
     setModality('Consulta');
+    setWorkDurationMinutes('45');
     setPainEva('2');
     setTherapiesUsed([]);
     setCustomTherapy('');
@@ -114,6 +152,7 @@ export function PatientSessionsTab({
     setDate(todayIso);
     setSessionNumber(String(nextSessionNumber));
     setModality('Consulta');
+    setWorkDurationMinutes('45');
     setPainEva('2');
     setTherapiesUsed([]);
     setCustomTherapy('');
@@ -197,9 +236,12 @@ export function PatientSessionsTab({
 
     const cleanedTherapies = therapiesUsed.map((t) => t.trim()).filter(Boolean);
 
+    const durationVal = workDurationMinutes.trim() ? Number(workDurationMinutes) : undefined;
+
     const err = validateEvolutionInput({
       date,
       sessionNumber: Number(sessionNumber),
+      workDurationMinutes: durationVal,
       painEva: Number(painEva),
       therapiesUsed: cleanedTherapies,
       exercisesPerformed: cleanedExercises,
@@ -220,6 +262,7 @@ export function PatientSessionsTab({
         date,
         sessionNumber: Number(sessionNumber),
         modality,
+        workDurationMinutes: durationVal !== undefined ? Math.round(durationVal) : undefined,
         painEva: Number(painEva),
         therapiesUsed: cleanedTherapies.length > 0 ? cleanedTherapies : undefined,
         exercisesPerformed: cleanedExercises.length > 0 ? cleanedExercises : undefined,
@@ -283,7 +326,7 @@ export function PatientSessionsTab({
           )}
 
           {/* Session Metadata */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             <div>
               <label htmlFor="sess-date" className="block text-xs font-medium text-slate-700 mb-1">
                 Fecha *
@@ -308,6 +351,23 @@ export function PatientSessionsTab({
                 value={sessionNumber}
                 onChange={(e) => setSessionNumber(e.target.value)}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
+              />
+            </div>
+            <div>
+              <label htmlFor="sess-duration" className="block text-xs font-medium text-slate-700 mb-1">
+                Tiempo de trabajo (min) *
+              </label>
+              <input
+                id="sess-duration"
+                data-testid="sess-work-duration-input"
+                type="number"
+                min={5}
+                max={240}
+                step={5}
+                value={workDurationMinutes}
+                onChange={(e) => setWorkDurationMinutes(e.target.value)}
+                placeholder="Ej. 45"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono tabular-nums"
               />
             </div>
             <div>
@@ -339,6 +399,45 @@ export function PatientSessionsTab({
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
               />
             </div>
+          </div>
+
+          {/* Live Automatic Internal Load Preview (Foster sRPE = RPE × min) */}
+          <div className="rounded-xl bg-amber-50/70 border border-amber-200/90 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-lg bg-white border border-amber-200 text-[#B45309] flex items-center justify-center shrink-0">
+                <Flame className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-[#92400E]">
+                  Carga interna automática de la sesión
+                </p>
+                {formPreviewLoadAu !== null && formPreviewZone && formDateRpe !== null && parsedFormDuration ? (
+                  <p className="text-xs text-slate-700 mt-0.5 font-mono tabular-nums">
+                    RPE <span className="font-bold text-[#18181B]">{formDateRpe}/10</span> ×{' '}
+                    <span className="font-bold text-[#18181B]">{Math.round(parsedFormDuration)} min</span> ={' '}
+                    <span className="font-bold text-[#92400E]">{formPreviewLoadAu} UA</span>
+                  </p>
+                ) : (
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    {parsedFormDuration && parsedFormDuration >= 5
+                      ? `Tiempo ingresado: ${Math.round(parsedFormDuration)} min · Se calculará automáticamente al registrar el RPE del paciente (${formatShortDateEs(date)}).`
+                      : 'Ingresa el tiempo de trabajo en minutos para calcular la carga interna (RPE × min).'}
+                  </p>
+                )}
+              </div>
+            </div>
+            {formPreviewLoadAu !== null && formPreviewZone && (
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="font-mono tabular-nums text-lg font-bold text-[#18181B]">
+                  {formPreviewLoadAu} UA
+                </span>
+                <span
+                  className={`px-2.5 py-0.5 rounded-lg border text-xs font-semibold ${loadZoneBadgeClasses(formPreviewZone.tone)}`}
+                >
+                  {formPreviewZone.label}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* 1. Terapias utilizadas */}
@@ -647,8 +746,9 @@ export function PatientSessionsTab({
             <button
               type="submit"
               disabled={isSaving}
-              className="px-4 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-medium hover:bg-[#115E59] disabled:opacity-60"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-medium hover:bg-[#115E59] disabled:opacity-60"
             >
+              <BrandLogo variant="dark" size="btn" showWordmark={false} />
               {isSaving ? 'Guardando...' : 'Guardar sesión'}
             </button>
           </div>
@@ -682,6 +782,10 @@ export function PatientSessionsTab({
             const modText = modalityLabel(evo.modality);
             const therapies = evo.therapiesUsed ?? [];
             const exercises = evo.exercisesPerformed ?? [];
+            const sessionRpe = getEffectiveRpeForDate(dailyCheckIns, workoutLogs, evo.date);
+            const sessionLoadAu = calculateInternalLoadAu(sessionRpe, evo.workDurationMinutes);
+            const sessionLoadZone =
+              sessionLoadAu !== null ? describeInternalLoadZone(sessionLoadAu) : null;
 
             return (
               <article
@@ -706,9 +810,27 @@ export function PatientSessionsTab({
                         <span className="text-slate-600 font-medium">{modText}</span>
                       </>
                     )}
+                    {typeof evo.workDurationMinutes === 'number' && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[#0F766E] font-semibold">
+                          <Clock className="w-3.5 h-3.5" />
+                          {evo.workDurationMinutes} min
+                        </span>
+                      </>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-3">
+                    {sessionLoadAu !== null && sessionLoadZone && sessionRpe !== null && (
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg border font-mono tabular-nums text-xs font-bold ${loadZoneBadgeClasses(sessionLoadZone.tone)}`}
+                        title={`Carga interna = RPE ${sessionRpe}/10 × ${evo.workDurationMinutes} min`}
+                      >
+                        <Flame className="w-3.5 h-3.5" />
+                        {sessionLoadAu} UA · {sessionLoadZone.label}
+                      </span>
+                    )}
                     <span className={`tabular-nums text-xs font-semibold ${sev.colorClass}`}>
                       EVA {evo.painEva}/10 · {sev.label}
                     </span>

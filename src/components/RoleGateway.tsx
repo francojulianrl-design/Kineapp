@@ -1,51 +1,205 @@
+import React, { useEffect, useState } from 'react';
+import { KeyRound, Lock, Mail } from 'lucide-react';
 import { useClinicalStore } from '../context/ClinicalStoreContext';
-import { BrandLogo } from './BrandLogo';
+import { BrandLogo, BrandWatermark } from './BrandLogo';
+import { PWAInstallButton } from './shared/PWAInstallButton';
+
+type LoginTab = 'google' | 'code';
 
 export function RoleGateway() {
-  const { enterDemoMode, signInWithGoogle, authError, patients } = useClinicalStore();
+  const { signInWithGoogle, signInWithAccessCode, authError, clearAuthError } = useClinicalStore();
+
+  const [initialParams] = useState(() => {
+    if (typeof window === 'undefined') return { rut: '', codigo: '' };
+    const params = new URLSearchParams(window.location.search);
+    return {
+      rut: (params.get('rut') ?? '').trim(),
+      codigo: (params.get('codigo') ?? '').trim().toUpperCase(),
+    };
+  });
+
+  const [activeTab, setActiveTab] = useState<LoginTab>(
+    initialParams.rut || initialParams.codigo ? 'code' : 'google',
+  );
+  const [rutInput, setRutInput] = useState(initialParams.rut);
+  const [codeInput, setCodeInput] = useState(initialParams.codigo);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    clearAuthError();
+  }, [activeTab, clearAuthError]);
+
+  const handleGoogleSignIn = async () => {
+    setSubmitting(true);
+    try {
+      await signInWithGoogle();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleAccessCodeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      await signInWithAccessCode(rutInput, codeInput);
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
-    <main className="min-h-screen bg-white text-[#18181B] flex items-center justify-center px-6 py-12">
-      <div className="w-full max-w-[320px] flex flex-col items-center text-center">
+    <main className="relative min-h-screen bg-white text-[#18181B] flex items-center justify-center px-5 py-10 overflow-hidden">
+      {/* Subtle monochrome institutional watermark */}
+      <BrandWatermark
+        variant="monochrome"
+        className="w-[380px] h-[380px] sm:w-[480px] sm:h-[480px] opacity-[0.03] absolute -bottom-24 -right-24"
+      />
+
+      <div className="relative z-10 w-full max-w-[380px] flex flex-col items-center text-center">
         <BrandLogo variant="light" size="xl" showWordmark={false} />
 
-        <h1 className="font-display text-2xl font-semibold tracking-tight text-[#18181B] mt-6">
+        <h1 className="font-display text-2xl font-semibold tracking-tight text-[#18181B] mt-5">
           Franco R López
         </h1>
-        <p className="text-sm text-slate-500 mt-1">Kinesiología</p>
+        <p className="text-sm text-slate-500 mt-1">Kinesiología &amp; Rehabilitación</p>
 
-        <div className="w-full mt-10 space-y-3">
+        {/* Access Method Switcher */}
+        <div
+          role="tablist"
+          aria-label="Método de acceso"
+          className="w-full mt-7 p-1 rounded-xl bg-slate-100 grid grid-cols-2 gap-1"
+        >
           <button
             type="button"
-            onClick={() => void signInWithGoogle('kinesiologist')}
-            className="w-full py-2.5 px-4 rounded-xl bg-[#18181B] text-white text-sm font-medium hover:bg-slate-800 transition-colors whitespace-nowrap"
+            role="tab"
+            aria-selected={activeTab === 'google'}
+            data-testid="login-tab-google"
+            onClick={() => setActiveTab('google')}
+            className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeTab === 'google'
+                ? 'bg-white text-[#18181B] shadow-xs'
+                : 'text-slate-600 hover:text-[#18181B]'
+            }`}
           >
-            Ingresar con Google
+            <Mail className="w-3.5 h-3.5" />
+            Con Google
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'code'}
+            data-testid="login-tab-code"
+            onClick={() => setActiveTab('code')}
+            className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeTab === 'code'
+                ? 'bg-white text-[#0F766E] shadow-xs'
+                : 'text-slate-600 hover:text-[#18181B]'
+            }`}
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            Sin correo (RUT)
+          </button>
+        </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => enterDemoMode('kinesiologist')}
-              className="py-2.5 px-3 rounded-xl bg-white border border-slate-200 text-[#18181B] text-sm font-medium hover:bg-slate-50 transition-colors whitespace-nowrap"
+        {/* Auth Card Body */}
+        <div className="w-full mt-5 text-left">
+          {activeTab === 'google' ? (
+            <div className="space-y-3 text-center">
+              <button
+                type="button"
+                disabled={submitting}
+                data-testid="google-signin-btn"
+                onClick={() => void handleGoogleSignIn()}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#18181B] text-white text-sm font-medium hover:bg-slate-800 disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {submitting ? 'Conectando...' : 'Ingresar con Google'}
+              </button>
+
+              <p className="text-xs text-slate-500 leading-relaxed px-2">
+                Para kinesiólogo y pacientes con correo registrado. Tu perfil se abre automáticamente.
+              </p>
+            </div>
+          ) : (
+            <form
+              onSubmit={handleAccessCodeSubmit}
+              noValidate
+              data-testid="access-code-form"
+              className="space-y-3.5"
             >
-              Kinesiólogo
-            </button>
-            <button
-              type="button"
-              onClick={() => enterDemoMode('patient', patients[0]?.id)}
-              className="py-2.5 px-3 rounded-xl bg-white border border-slate-200 text-[#0F766E] text-sm font-medium hover:bg-teal-50/40 transition-colors whitespace-nowrap"
-            >
-              Paciente
-            </button>
-          </div>
+              <div>
+                <label
+                  htmlFor="patient-login-rut"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  RUT del paciente
+                </label>
+                <input
+                  id="patient-login-rut"
+                  type="text"
+                  autoComplete="username"
+                  value={rutInput}
+                  onChange={(e) => setRutInput(e.target.value)}
+                  placeholder="Ej. 18.456.321-9"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="patient-login-code"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Código de acceso
+                </label>
+                <input
+                  id="patient-login-code"
+                  type="text"
+                  autoCapitalize="characters"
+                  autoComplete="one-time-code"
+                  value={codeInput}
+                  onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
+                  placeholder="Ej. SOF-4821"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl font-mono uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={submitting}
+                data-testid="code-signin-submit-btn"
+                className="w-full py-2.5 px-4 rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#115E59] disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                {submitting ? 'Verificando acceso...' : 'Entrar a mi ficha'}
+              </button>
+
+              <p className="text-[11px] text-slate-500 text-center leading-relaxed px-1">
+                ¿No tienes correo electrónico? Pide tu código de acceso o enlace directo a tu kinesiólogo.
+              </p>
+            </form>
+          )}
         </div>
 
         {authError && (
-          <p role="alert" className="mt-5 text-xs text-[#B91C1C] leading-relaxed">
+          <div
+            role="alert"
+            data-testid="auth-error-banner"
+            className="mt-4 w-full rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-[#B91C1C] leading-relaxed text-left"
+          >
             {authError}
-          </p>
+          </div>
         )}
+
+        {/* Always-open session reassurance */}
+        <p className="mt-5 inline-flex items-center gap-1.5 text-[11px] text-slate-500">
+          <Lock className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+          <span>Tu sesión quedará abierta automáticamente en este dispositivo</span>
+        </p>
+
+        {/* Mobile PWA Install CTA */}
+        <div className="w-full mt-5 pt-5 border-t border-slate-100">
+          <PWAInstallButton variant="gateway" />
+        </div>
       </div>
     </main>
   );

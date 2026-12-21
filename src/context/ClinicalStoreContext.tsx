@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   onAuthStateChanged,
+  signInAnonymously,
   signInWithPopup,
   signOut as firebaseSignOut,
   type User,
@@ -9,6 +10,8 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -20,8 +23,24 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
-import { createSeedDataset } from '../data/seedData';
-import { buildPatientDiagnosisSyncPatch, sanitizeAffectedAreas } from '../utils/clinicalMath';
+import {
+  buildPatientDiagnosisSyncPatch,
+  calculateWaterGoalMl,
+  calculateWellnessTotal,
+  canUserSwitchRole,
+  generateAccessCode,
+  isKinesiologistEmail,
+  normalizeEmailAddress,
+  resolveRoleForAuthenticatedEmail,
+  sanitizeAffectedAreas,
+  sanitizeJumpProtocols,
+} from '../utils/clinicalMath';
+import { clearAllJumpVideos, deleteJumpVideo } from '../utils/jumpVideoStorage';
+import {
+  derivePatientAccessPassKey,
+  normalizePatientAccessCode,
+  normalizePatientDocumentId,
+} from '../utils/patientAccess';
 import type {
   AppRole,
   Appointment,
@@ -29,16 +48,61 @@ import type {
   ClinicalDataset,
   ClinicalEvaluation,
   ClinicalEvolution,
+  DailyCheckIn,
   DailyReminder,
   DataMode,
+  JumpAssessmentRecord,
   Patient,
   PrescribedExercise,
+  WellnessScores,
   WorkoutLog,
 } from '../types/clinical';
 
-const DEMO_STORAGE_KEY = 'franco_rlopez_kine_v16';
+const EMPTY_DATASET: ClinicalDataset = {
+  patients: [],
+  appointments: [],
+  exercises: {},
+  evolutions: {},
+  evaluations: {},
+  bodyCompositions: {},
+  jumpAssessments: {},
+  workoutLogs: {},
+  reminders: {},
+  dailyCheckIns: {},
+};
 
-function stripUndefinedEntries<T extends object>(obj: T | undefined): Record<string, unknown> | undefined {
+const PATIENT_SUBCOLLECTIONS = [
+  'exercises',
+  'evolutions',
+  'evaluations',
+  'bodyCompositions',
+  'jumpAssessments',
+  'workoutLogs',
+  'reminders',
+  'dailyCheckIns',
+] as const;
+
+function clearLegacyLocalStorageKeys() {
+  if (typeof window === 'undefined') return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (key && key.startsWith('franco_rlopez_kine_')) {
+        keysToRemove.push(key);
+      }
+    }
+    for (const key of keysToRemove) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+}
+
+function stripUndefinedEntries<T extends object>(
+  obj: T | undefined,
+): Record<string, unknown> | undefined {
   if (!obj) return undefined;
   const cleaned: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
@@ -77,65 +141,90 @@ function timestampToIso(value: unknown): string {
   return new Date().toISOString();
 }
 
-function loadDemoDataset(): ClinicalDataset {
-  try {
-    const raw = window.localStorage.getItem(DEMO_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as ClinicalDataset;
-      if (
-        parsed &&
-        Array.isArray(parsed.patients) &&
-        parsed.patients.length > 0 &&
-        parsed.patients.every((p) => typeof p.birthDate === 'string' && typeof p.healthInsurance === 'string')
-      ) {
-        return {
-          ...parsed,
-          appointments: Array.isArray(parsed.appointments)
-            ? parsed.appointments
-            : createSeedDataset().appointments,
-          bodyCompositions:
-            parsed.bodyCompositions && typeof parsed.bodyCompositions === 'object'
-              ? parsed.bodyCompositions
-              : createSeedDataset().bodyCompositions,
-        };
-      }
-    }
-  } catch {
-    // Fallback to fresh seed data
-  }
-  return createSeedDataset();
+function mapPatientDoc(id: string, raw: Record<string, unknown>): Patient {
+  return {
+    id,
+    kinesiologistId: String(raw.kinesiologistId),
+    kinesiologistName: String(raw.kinesiologistName),
+    patientUid: typeof raw.patientUid === 'string' ? raw.patientUid : undefined,
+    patientEmail: typeof raw.patientEmail === 'string' ? raw.patientEmail : '',
+    fullName: String(raw.fullName),
+    documentId: String(raw.documentId),
+    birthDate: typeof raw.birthDate === 'string' ? raw.birthDate : '',
+    age: Number(raw.age),
+    sex: raw.sex === 'Hombre' || raw.sex === 'Mujer' ? raw.sex : undefined,
+    weightKg:
+      typeof raw.weightKg === 'number' && Number.isFinite(raw.weightKg)
+        ? raw.weightKg
+        : undefined,
+    heightCm:
+      typeof raw.heightCm === 'number' && Number.isFinite(raw.heightCm)
+        ? raw.heightCm
+        : undefined,
+    healthInsurance: (raw.healthInsurance as Patient['healthInsurance']) ?? 'Particular',
+    phone: typeof raw.phone === 'string' ? raw.phone : undefined,
+    medicalDiagnosis:
+      typeof raw.medicalDiagnosis === 'string' && raw.medicalDiagnosis.trim().length > 0
+        ? raw.medicalDiagnosis
+        : undefined,
+    diagnosis: String(raw.diagnosis),
+    affectedArea:
+      typeof raw.affectedArea === 'string' && raw.affectedArea.trim().length > 0
+        ? raw.affectedArea
+        : undefined,
+    affectedAreas: Array.isArray(raw.affectedAreas)
+      ? sanitizeAffectedAreas(raw.affectedAreas)
+      : undefined,
+    phase: raw.phase as Patient['phase'],
+    status: raw.status as Patient['status'],
+    goals: typeof raw.goals === 'string' ? raw.goals : '',
+    planTotalSessions: typeof raw.planTotalSessions === 'number' ? raw.planTotalSessions : 10,
+    weeklyTargetSessions:
+      typeof raw.weeklyTargetSessions === 'number' ? raw.weeklyTargetSessions : 3,
+    accessCode: String(raw.accessCode),
+    createdAt: timestampToIso(raw.createdAt),
+    updatedAt: timestampToIso(raw.updatedAt),
+  };
 }
 
 interface ClinicalStoreContextValue {
   mode: DataMode;
   role: AppRole;
+  canSwitchRole: boolean;
+  isKinesiologistAccount: boolean;
+  isCodeLinkedSession: boolean;
   authReady: boolean;
   user: User | null;
   authError: string | null;
+  clearAuthError: () => void;
   isLoadingCloud: boolean;
   patients: Patient[];
   appointments: Appointment[];
   selectedPatientId: string | null;
   setSelectedPatientId: (id: string | null) => void;
   setRole: (role: AppRole) => void;
-  enterDemoMode: (initialRole?: AppRole, patientId?: string) => void;
-  exitToGateway: () => void;
-  signInWithGoogle: (preferredRole?: AppRole) => Promise<void>;
+  signInWithGoogle: () => Promise<void>;
+  signInWithAccessCode: (documentId: string, accessCode: string) => Promise<void>;
   signOutUser: () => Promise<void>;
-  resetDemoData: () => void;
-  seedCloudDemoData: () => Promise<void>;
+  ensurePatientAccessPass: (patientId: string) => Promise<void>;
+  regeneratePatientAccessCode: (patientId: string) => Promise<string>;
+  wipeCloudDatabase: () => Promise<{ deletedPatients: number; deletedAppointments: number }>;
   getExercises: (patientId: string) => PrescribedExercise[];
   getEvolutions: (patientId: string) => ClinicalEvolution[];
   getEvaluations: (patientId: string) => ClinicalEvaluation[];
   getBodyCompositions: (patientId: string) => BodyCompositionRecord[];
+  getJumpAssessments: (patientId: string) => JumpAssessmentRecord[];
   getWorkoutLogs: (patientId: string) => WorkoutLog[];
   getReminders: (patientId: string) => DailyReminder[];
+  getDailyCheckIns: (patientId: string) => DailyCheckIn[];
   allExercisesByPatient: Record<string, PrescribedExercise[]>;
   allEvolutionsByPatient: Record<string, ClinicalEvolution[]>;
   allEvaluationsByPatient: Record<string, ClinicalEvaluation[]>;
   allBodyCompositionsByPatient: Record<string, BodyCompositionRecord[]>;
+  allJumpAssessmentsByPatient: Record<string, JumpAssessmentRecord[]>;
   allWorkoutLogsByPatient: Record<string, WorkoutLog[]>;
   allRemindersByPatient: Record<string, DailyReminder[]>;
+  allDailyCheckInsByPatient: Record<string, DailyCheckIn[]>;
   addPatient: (
     data: Omit<Patient, 'id' | 'kinesiologistId' | 'kinesiologistName' | 'createdAt' | 'updatedAt'>,
   ) => Promise<Patient>;
@@ -158,6 +247,11 @@ interface ClinicalStoreContextValue {
     patientId: string,
     data: Omit<ClinicalEvolution, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
   ) => Promise<void>;
+  updateEvolution: (
+    patientId: string,
+    evolutionId: string,
+    patch: Partial<Omit<ClinicalEvolution, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>>,
+  ) => Promise<void>;
   deleteEvolution: (patientId: string, evolutionId: string) => Promise<void>;
   addEvaluation: (
     patientId: string,
@@ -168,6 +262,11 @@ interface ClinicalStoreContextValue {
     data: Omit<BodyCompositionRecord, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
   ) => Promise<void>;
   deleteBodyComposition: (patientId: string, recordId: string) => Promise<void>;
+  addJumpAssessment: (
+    patientId: string,
+    data: Omit<JumpAssessmentRecord, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
+  ) => Promise<void>;
+  deleteJumpAssessment: (patientId: string, recordId: string) => Promise<void>;
   logWorkout: (
     patientId: string,
     data: Omit<WorkoutLog, 'id' | 'patientId' | 'authorUid' | 'createdAt'>,
@@ -186,129 +285,169 @@ interface ClinicalStoreContextValue {
     patch: Partial<Omit<Appointment, 'id' | 'kinesiologistId' | 'patientId' | 'createdAt' | 'updatedAt'>>,
   ) => Promise<void>;
   deleteAppointment: (appointmentId: string) => Promise<void>;
+  upsertDailyCheckIn: (
+    patientId: string,
+    date: string,
+    patch: {
+      wellness?: WellnessScores;
+      rpe?: number;
+      waterMl?: number;
+      waterGoalMl?: number;
+    },
+  ) => Promise<void>;
 }
 
 const ClinicalStoreContext = createContext<ClinicalStoreContextValue | null>(null);
 
 export function ClinicalStoreProvider({ children }: { children: React.ReactNode }) {
-  const initialAutostart = useMemo(() => {
-    const params = new URLSearchParams(window.location.search);
-    return params.get('autostart') === '1';
-  }, []);
-
-  const initialRoleParam = useMemo<AppRole>(() => {
-    const params = new URLSearchParams(window.location.search);
-    return params.get('role') === 'patient' ? 'patient' : 'kinesiologist';
-  }, []);
-
-  const [mode, setMode] = useState<DataMode>(initialAutostart ? 'demo' : 'gateway');
-  const [role, setRole] = useState<AppRole>(initialRoleParam);
+  const [mode, setMode] = useState<DataMode>('gateway');
+  const [role, setRole] = useState<AppRole>('patient');
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [linkedPatientId, setLinkedPatientId] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isLoadingCloud, setIsLoadingCloud] = useState(false);
+  const [cloudData, setCloudData] = useState<ClinicalDataset>(EMPTY_DATASET);
+  const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
 
-  const [demoData, setDemoData] = useState<ClinicalDataset>(() => loadDemoDataset());
-  const [cloudData, setCloudData] = useState<ClinicalDataset>({
-    patients: [],
-    appointments: [],
-    exercises: {},
-    evolutions: {},
-    evaluations: {},
-    bodyCompositions: {},
-    workoutLogs: {},
-    reminders: {},
-  });
-
-  const [selectedPatientId, setSelectedPatientId] = useState<string | null>(() => {
-    const loaded = loadDemoDataset();
-    return loaded.patients[0]?.id ?? null;
-  });
-
-  // Persist demo data to localStorage
+  // Clean out any legacy local demo cache from previous builds
   useEffect(() => {
-    if (mode !== 'demo') return;
-    try {
-      window.localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(demoData));
-    } catch {
-      // Ignore storage quota errors in restricted frames
-    }
-  }, [demoData, mode]);
-
-  // Auth Readiness Gate
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
-      setAuthReady(true);
-      if (firebaseUser) {
-        setMode('cloud');
-      }
-    });
-    return unsub;
+    clearLegacyLocalStorageKeys();
   }, []);
 
-  // Firestore live listener for patients (only when authenticated & in cloud mode)
-  const uid = user?.uid ?? null;
-  const userEmail = user?.email ?? null;
+  // Persistent Auth Readiness Gate: restores both Google sessions and RUT+Código sessions seamlessly
+  useEffect(() => {
+    let active = true;
+    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!active) return;
+      setUser(firebaseUser);
 
+      if (!firebaseUser) {
+        setLinkedPatientId(null);
+        setSelectedPatientId(null);
+        setCloudData(EMPTY_DATASET);
+        setMode('gateway');
+        setAuthReady(true);
+        return;
+      }
+
+      if (firebaseUser.isAnonymous || !firebaseUser.email) {
+        try {
+          const linkSnap = await getDoc(doc(db, 'patientLinks', firebaseUser.uid));
+          if (!active) return;
+          if (linkSnap.exists()) {
+            const linkData = linkSnap.data();
+            const pid = typeof linkData.patientId === 'string' ? linkData.patientId : null;
+            if (pid) {
+              setLinkedPatientId(pid);
+              setSelectedPatientId(pid);
+              setRole('patient');
+              setMode('cloud');
+              setAuthReady(true);
+              return;
+            }
+          }
+          // Anonymous user without an active patient link (e.g., mid signInWithAccessCode flow)
+          setLinkedPatientId(null);
+          setAuthReady(true);
+        } catch {
+          if (!active) return;
+          setLinkedPatientId(null);
+          setMode('gateway');
+          setAuthReady(true);
+        }
+        return;
+      }
+
+      setLinkedPatientId(null);
+      setRole(resolveRoleForAuthenticatedEmail(firebaseUser.email));
+      setMode('cloud');
+      setAuthReady(true);
+    });
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  const uid = user?.uid ?? null;
+  const normalizedUserEmail = normalizeEmailAddress(user?.email);
+  const isKinesiologistAccount = useMemo(
+    () => Boolean(user && !user.isAnonymous && isKinesiologistEmail(user.email)),
+    [user],
+  );
+  const isCodeLinkedSession = Boolean(user?.isAnonymous && linkedPatientId);
+  const canSwitchRole = useMemo(
+    () => Boolean(isKinesiologistAccount && canUserSwitchRole(mode, user?.email)),
+    [isKinesiologistAccount, mode, user?.email],
+  );
+
+  const handleSetRole = useCallback(
+    (nextRole: AppRole) => {
+      if (!isKinesiologistAccount && nextRole === 'kinesiologist') {
+        setRole('patient');
+        return;
+      }
+      setRole(nextRole);
+    },
+    [isKinesiologistAccount],
+  );
+
+  const clearAuthError = useCallback(() => setAuthError(null), []);
+
+  // Firestore live listener for patients
   useEffect(() => {
     if (mode !== 'cloud' || !authReady || !uid) return;
-    setIsLoadingCloud(true);
 
+    // Code-linked patient (anonymous auth): single-doc get on their own dossier
+    if (linkedPatientId) {
+      setIsLoadingCloud(true);
+      const patientDocRef = doc(db, 'patients', linkedPatientId);
+      const unsub = onSnapshot(
+        patientDocRef,
+        (docSnap) => {
+          if (!docSnap.exists()) {
+            setCloudData((prev) => ({ ...prev, patients: [] }));
+            setSelectedPatientId(null);
+            setIsLoadingCloud(false);
+            return;
+          }
+          const mapped = mapPatientDoc(docSnap.id, docSnap.data() as Record<string, unknown>);
+          setCloudData((prev) => ({ ...prev, patients: [mapped] }));
+          setSelectedPatientId(mapped.id);
+          setIsLoadingCloud(false);
+        },
+        (err) => {
+          setIsLoadingCloud(false);
+          const message = err instanceof Error ? err.message : '';
+          if (message.includes('permission-denied')) {
+            setAuthError(
+              'Tu código de acceso fue actualizado o revocado. Solicita el nuevo código a tu kinesiólogo.',
+            );
+            void firebaseSignOut(auth);
+            return;
+          }
+          handleFirestoreError(err, OperationType.GET, `patients/${linkedPatientId}`);
+        },
+      );
+      return unsub;
+    }
+
+    if (!isKinesiologistAccount && !normalizedUserEmail) return;
+
+    setIsLoadingCloud(true);
     const patientsRef = collection(db, 'patients');
-    const q =
-      role === 'kinesiologist'
-        ? query(patientsRef, where('kinesiologistId', '==', uid), limit(50))
-        : query(patientsRef, where('patientEmail', '==', userEmail ?? ''), limit(10));
+    const q = isKinesiologistAccount
+      ? query(patientsRef, where('kinesiologistId', '==', uid), limit(100))
+      : query(patientsRef, where('patientEmail', '==', normalizedUserEmail), limit(10));
 
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
-        const list: Patient[] = snapshot.docs.map((d) => {
-          const raw = d.data();
-          return {
-            id: d.id,
-            kinesiologistId: raw.kinesiologistId,
-            kinesiologistName: raw.kinesiologistName,
-            patientUid: raw.patientUid,
-            patientEmail: raw.patientEmail ?? '',
-            fullName: raw.fullName,
-            documentId: raw.documentId,
-            birthDate: typeof raw.birthDate === 'string' ? raw.birthDate : '',
-            age: Number(raw.age),
-            sex: raw.sex === 'Hombre' || raw.sex === 'Mujer' ? raw.sex : undefined,
-            weightKg:
-              typeof raw.weightKg === 'number' && Number.isFinite(raw.weightKg)
-                ? raw.weightKg
-                : undefined,
-            heightCm:
-              typeof raw.heightCm === 'number' && Number.isFinite(raw.heightCm)
-                ? raw.heightCm
-                : undefined,
-            healthInsurance: (raw.healthInsurance as Patient['healthInsurance']) ?? 'Particular',
-            phone: raw.phone,
-            medicalDiagnosis:
-              typeof raw.medicalDiagnosis === 'string' && raw.medicalDiagnosis.trim().length > 0
-                ? raw.medicalDiagnosis
-                : undefined,
-            diagnosis: raw.diagnosis,
-            affectedArea:
-              typeof raw.affectedArea === 'string' && raw.affectedArea.trim().length > 0
-                ? raw.affectedArea
-                : undefined,
-            affectedAreas: Array.isArray(raw.affectedAreas)
-              ? sanitizeAffectedAreas(raw.affectedAreas)
-              : undefined,
-            phase: raw.phase,
-            status: raw.status,
-            goals: raw.goals ?? '',
-            planTotalSessions: typeof raw.planTotalSessions === 'number' ? raw.planTotalSessions : 10,
-            weeklyTargetSessions: typeof raw.weeklyTargetSessions === 'number' ? raw.weeklyTargetSessions : 3,
-            accessCode: raw.accessCode,
-            createdAt: timestampToIso(raw.createdAt),
-            updatedAt: timestampToIso(raw.updatedAt),
-          };
-        });
+        const list: Patient[] = snapshot.docs.map((d) =>
+          mapPatientDoc(d.id, d.data() as Record<string, unknown>),
+        );
         setCloudData((prev) => ({ ...prev, patients: list }));
         setSelectedPatientId((current) => {
           if (current && list.some((p) => p.id === current)) return current;
@@ -323,17 +462,19 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     );
 
     return unsubscribe;
-  }, [mode, authReady, uid, userEmail, role]);
+  }, [mode, authReady, uid, linkedPatientId, normalizedUserEmail, isKinesiologistAccount]);
 
   // Firestore live listener for scheduled appointments
   useEffect(() => {
     if (mode !== 'cloud' || !authReady || !uid) return;
+    if (!isKinesiologistAccount && !linkedPatientId && !normalizedUserEmail) return;
 
     const appointmentsRef = collection(db, 'appointments');
-    const q =
-      role === 'kinesiologist'
-        ? query(appointmentsRef, where('kinesiologistId', '==', uid), limit(100))
-        : query(appointmentsRef, where('patientEmail', '==', userEmail ?? ''), limit(30));
+    const q = isKinesiologistAccount
+      ? query(appointmentsRef, where('kinesiologistId', '==', uid), limit(150))
+      : linkedPatientId
+        ? query(appointmentsRef, where('patientId', '==', linkedPatientId), limit(30))
+        : query(appointmentsRef, where('patientEmail', '==', normalizedUserEmail), limit(30));
 
     const unsubscribe = onSnapshot(
       q,
@@ -365,7 +506,7 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     );
 
     return unsubscribe;
-  }, [mode, authReady, uid, userEmail, role]);
+  }, [mode, authReady, uid, linkedPatientId, normalizedUserEmail, isKinesiologistAccount]);
 
   // Firestore subcollection live listeners for the active selected patient
   useEffect(() => {
@@ -375,7 +516,7 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     const unsubs: Array<() => void> = [];
 
     const bindSubcollection = <T,>(
-      subName: 'exercises' | 'evolutions' | 'evaluations' | 'bodyCompositions' | 'workoutLogs' | 'reminders',
+      subName: (typeof PATIENT_SUBCOLLECTIONS)[number],
       mapper: (id: string, raw: Record<string, unknown>) => T,
     ) => {
       const path = `patients/${pid}/${subName}`;
@@ -430,6 +571,10 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       date: String(r.date),
       sessionNumber: Number(r.sessionNumber),
       modality: r.modality ? (r.modality as ClinicalEvolution['modality']) : undefined,
+      workDurationMinutes:
+        typeof r.workDurationMinutes === 'number' && Number.isFinite(r.workDurationMinutes)
+          ? Number(r.workDurationMinutes)
+          : undefined,
       painEva: Number(r.painEva),
       mobilityNotes: r.mobilityNotes ? String(r.mobilityNotes) : '',
       treatmentPerformed: r.treatmentPerformed ? String(r.treatmentPerformed) : '',
@@ -493,6 +638,33 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       createdAt: timestampToIso(r.createdAt),
     }));
 
+    bindSubcollection<JumpAssessmentRecord>('jumpAssessments', (id, r) => ({
+      id,
+      patientId: String(r.patientId),
+      kinesiologistId: String(r.kinesiologistId),
+      date: String(r.date),
+      protocols: sanitizeJumpProtocols(
+        r.protocols as JumpAssessmentRecord['protocols'] | undefined,
+      ),
+      cmjStandardCm: optNum(r.cmjStandardCm),
+      cmjStandardFlightMs: optNum(r.cmjStandardFlightMs),
+      abalakovCm: optNum(r.abalakovCm),
+      abalakovFlightMs: optNum(r.abalakovFlightMs),
+      slCmjLeftCm: optNum(r.slCmjLeftCm),
+      slCmjLeftFlightMs: optNum(r.slCmjLeftFlightMs),
+      slCmjRightCm: optNum(r.slCmjRightCm),
+      slCmjRightFlightMs: optNum(r.slCmjRightFlightMs),
+      rjJump1Cm: optNum(r.rjJump1Cm),
+      rjJump1FlightMs: optNum(r.rjJump1FlightMs),
+      rjJump2Cm: optNum(r.rjJump2Cm),
+      rjJump2FlightMs: optNum(r.rjJump2FlightMs),
+      rjJump3Cm: optNum(r.rjJump3Cm),
+      rjJump3FlightMs: optNum(r.rjJump3FlightMs),
+      rjAvgContactTimeMs: optNum(r.rjAvgContactTimeMs),
+      notes: r.notes ? String(r.notes) : undefined,
+      createdAt: timestampToIso(r.createdAt),
+    }));
+
     bindSubcollection<WorkoutLog>('workoutLogs', (id, r) => ({
       id,
       patientId: String(r.patientId),
@@ -522,327 +694,441 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       updatedAt: timestampToIso(r.updatedAt),
     }));
 
+    bindSubcollection<DailyCheckIn>('dailyCheckIns', (id, r) => {
+      const rawWellness = r.wellness as Partial<WellnessScores> | undefined;
+      const wellness: WellnessScores | undefined =
+        rawWellness &&
+        typeof rawWellness.sleep === 'number' &&
+        typeof rawWellness.fatigue === 'number' &&
+        typeof rawWellness.soreness === 'number' &&
+        typeof rawWellness.stress === 'number' &&
+        typeof rawWellness.mood === 'number'
+          ? {
+              sleep: Number(rawWellness.sleep),
+              fatigue: Number(rawWellness.fatigue),
+              soreness: Number(rawWellness.soreness),
+              stress: Number(rawWellness.stress),
+              mood: Number(rawWellness.mood),
+            }
+          : undefined;
+      return {
+        id,
+        patientId: String(r.patientId),
+        authorUid: String(r.authorUid),
+        date: String(r.date),
+        wellness,
+        wellnessTotal:
+          typeof r.wellnessTotal === 'number'
+            ? Number(r.wellnessTotal)
+            : wellness
+              ? calculateWellnessTotal(wellness)
+              : undefined,
+        rpe: typeof r.rpe === 'number' ? Number(r.rpe) : undefined,
+        waterMl: Number(r.waterMl ?? 0),
+        waterGoalMl: Number(r.waterGoalMl ?? 2500),
+        createdAt: timestampToIso(r.createdAt),
+        updatedAt: timestampToIso(r.updatedAt),
+      };
+    });
+
     return () => {
       for (const fn of unsubs) fn();
     };
   }, [mode, authReady, uid, selectedPatientId]);
 
-  const activeData = mode === 'cloud' ? cloudData : demoData;
+  // --- Auth Flows ---
 
-  const enterDemoMode = useCallback(
-    (initialRole: AppRole = 'kinesiologist', patientId?: string) => {
-      setRole(initialRole);
-      setMode('demo');
-      if (patientId) {
-        setSelectedPatientId(patientId);
-      } else if (!selectedPatientId || !demoData.patients.some((p) => p.id === selectedPatientId)) {
-        setSelectedPatientId(demoData.patients[0]?.id ?? null);
-      }
-    },
-    [demoData.patients, selectedPatientId],
-  );
-
-  const exitToGateway = useCallback(() => {
-    setMode('gateway');
-  }, []);
-
-  const signInWithGoogle = useCallback(async (preferredRole: AppRole = 'kinesiologist') => {
+  const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
     try {
-      setRole(preferredRole);
       const res = await signInWithPopup(auth, googleProvider);
       if (res.user) {
+        setLinkedPatientId(null);
+        setRole(resolveRoleForAuthenticatedEmail(res.user.email));
         setMode('cloud');
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'No se pudo completar el inicio de sesión.';
+      const msg = err instanceof Error ? err.message : '';
       if (msg.includes('popup-closed-by-user')) {
         setAuthError('Se cerró la ventana de Google antes de completar el ingreso.');
       } else {
-        setAuthError('No fue posible iniciar sesión con Google en este navegador. Puedes explorar el Modo Demo Conectado.');
+        setAuthError(
+          'No fue posible iniciar sesión con Google en este navegador. Intenta nuevamente o usa el acceso con RUT y Código.',
+        );
+      }
+    }
+  }, []);
+
+  const signInWithAccessCode = useCallback(async (documentId: string, accessCode: string) => {
+    setAuthError(null);
+    const normDoc = normalizePatientDocumentId(documentId);
+    const normCode = normalizePatientAccessCode(accessCode);
+
+    if (normDoc.length < 3 || normCode.length < 4) {
+      setAuthError('Ingresa tu RUT completo y el código de acceso entregado por tu kinesiólogo.');
+      return;
+    }
+
+    let passKey: string;
+    try {
+      passKey = await derivePatientAccessPassKey(documentId, accessCode);
+    } catch {
+      setAuthError('Verifica el formato de tu RUT y código de acceso.');
+      return;
+    }
+
+    let anonUser: User;
+    try {
+      const cred = await signInAnonymously(auth);
+      anonUser = cred.user;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (
+        msg.includes('operation-not-allowed') ||
+        msg.includes('admin-restricted-operation')
+      ) {
+        setAuthError(
+          'El acceso sin correo requiere activar el proveedor "Anónimo" en Firebase Console (Authentication → Sign-in method → Anónimo → Activar).',
+        );
+      } else {
+        setAuthError('No se pudo iniciar la sesión en este dispositivo. Revisa tu conexión e intenta nuevamente.');
+      }
+      return;
+    }
+
+    try {
+      const passSnap = await getDoc(doc(db, 'patientAccessPasses', passKey));
+      if (!passSnap.exists() || passSnap.data()?.active !== true) {
+        await firebaseSignOut(auth);
+        setAuthError(
+          'RUT o código de acceso incorrecto. Verifica tus datos o pide a tu kinesiólogo que comparta tu acceso.',
+        );
+        return;
+      }
+
+      const passData = passSnap.data();
+      const patientId = String(passData.patientId ?? '');
+      const kinesiologistId = String(passData.kinesiologistId ?? '');
+
+      if (!patientId || !kinesiologistId) {
+        await firebaseSignOut(auth);
+        setAuthError('El código de acceso no está vinculado a una ficha activa.');
+        return;
+      }
+
+      // Ensure clean creation of /patientLinks/{uid} (updates are disallowed by security rules)
+      const linkRef = doc(db, 'patientLinks', anonUser.uid);
+      try {
+        await deleteDoc(linkRef);
+      } catch {
+        // Ignore if no previous link exists
+      }
+
+      await setDoc(linkRef, {
+        uid: anonUser.uid,
+        patientId,
+        kinesiologistId,
+        passKey,
+        createdAt: serverTimestamp(),
+      });
+
+      // Remove sensitive URL query params (?rut=...&codigo=...) from address bar after login
+      if (typeof window !== 'undefined' && window.location.search) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+
+      setLinkedPatientId(patientId);
+      setSelectedPatientId(patientId);
+      setRole('patient');
+      setMode('cloud');
+    } catch (err) {
+      try {
+        await firebaseSignOut(auth);
+      } catch {
+        // Ignore cleanup failure
+      }
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('permission-denied')) {
+        setAuthError('No se pudo validar tu código de acceso. Pide a tu kinesiólogo un nuevo enlace.');
+      } else {
+        setAuthError('Ocurrió un problema al conectar con tu ficha. Intenta nuevamente.');
       }
     }
   }, []);
 
   const signOutUser = useCallback(async () => {
     try {
+      if (auth.currentUser?.isAnonymous) {
+        try {
+          await deleteDoc(doc(db, 'patientLinks', auth.currentUser.uid));
+        } catch {
+          // Best-effort cleanup of anonymous device link
+        }
+      }
       await firebaseSignOut(auth);
     } finally {
+      setLinkedPatientId(null);
+      setSelectedPatientId(null);
       setMode('gateway');
-      setCloudData({
-        patients: [],
-        appointments: [],
-        exercises: {},
-        evolutions: {},
-        evaluations: {},
-        bodyCompositions: {},
-        workoutLogs: {},
-        reminders: {},
-      });
+      setCloudData(EMPTY_DATASET);
     }
   }, []);
 
-  const resetDemoData = useCallback(() => {
-    const fresh = createSeedDataset();
-    setDemoData(fresh);
-    setSelectedPatientId(fresh.patients[0]?.id ?? null);
-  }, []);
+  // --- Patient Access Pass Management ---
 
-  const seedCloudDemoData = useCallback(async () => {
-    if (mode !== 'cloud' || !user) return;
-    const sample = createSeedDataset(user.uid, user.displayName || 'Klgo. Franco R López');
-    const firstPatient = sample.patients[0];
-    const batch = writeBatch(db);
-    const pid = createId('pat');
-
-    const seedPatientDoc: Record<string, unknown> = {
-      kinesiologistId: user.uid,
-      kinesiologistName: user.displayName || 'Klgo. Franco R López',
-      patientEmail: firstPatient.patientEmail,
-      fullName: firstPatient.fullName,
-      documentId: firstPatient.documentId,
-      birthDate: firstPatient.birthDate,
-      age: firstPatient.age,
-      healthInsurance: firstPatient.healthInsurance,
-      phone: firstPatient.phone ?? '',
-      diagnosis: firstPatient.diagnosis,
-      phase: firstPatient.phase,
-      status: firstPatient.status,
-      goals: firstPatient.goals,
-      planTotalSessions: firstPatient.planTotalSessions ?? 10,
-      weeklyTargetSessions: firstPatient.weeklyTargetSessions ?? 3,
-      accessCode: firstPatient.accessCode,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    if (firstPatient.medicalDiagnosis && firstPatient.medicalDiagnosis.trim().length > 0) {
-      seedPatientDoc.medicalDiagnosis = firstPatient.medicalDiagnosis.trim().slice(0, 300);
-    }
-    if (firstPatient.sex) {
-      seedPatientDoc.sex = firstPatient.sex;
-    }
-    if (firstPatient.affectedArea) {
-      seedPatientDoc.affectedArea = firstPatient.affectedArea;
-    }
-    if (Array.isArray(firstPatient.affectedAreas)) {
-      seedPatientDoc.affectedAreas = sanitizeAffectedAreas(firstPatient.affectedAreas);
-    }
-    if (typeof firstPatient.weightKg === 'number' && Number.isFinite(firstPatient.weightKg)) {
-      seedPatientDoc.weightKg = firstPatient.weightKg;
-    }
-    if (typeof firstPatient.heightCm === 'number' && Number.isFinite(firstPatient.heightCm)) {
-      seedPatientDoc.heightCm = firstPatient.heightCm;
-    }
-    batch.set(doc(db, 'patients', pid), seedPatientDoc);
-
-    // Keep explicit seed compact (<= 10 docs total)
-    const exs = sample.exercises[firstPatient.id].slice(0, 3);
-    for (const ex of exs) {
-      const exPayload: Record<string, unknown> = {
-        patientId: pid,
-        kinesiologistId: user.uid,
-        title: ex.title,
-        location: ex.location,
-        category: ex.category,
-        sets: ex.sets,
-        reps: ex.reps,
-        restSeconds: ex.restSeconds,
-        load: ex.load ?? '',
-        frequency: ex.frequency,
-        tips: ex.tips,
-        caution: ex.caution ?? '',
+  const upsertPatientAccessPassDoc = useCallback(
+    async (patientId: string, documentId: string, accessCode: string, kinesiologistId: string) => {
+      const passKey = await derivePatientAccessPassKey(documentId, accessCode);
+      await setDoc(doc(db, 'patientAccessPasses', passKey), {
+        patientId,
+        kinesiologistId,
         active: true,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      };
-      if (ex.scheduledDates && ex.scheduledDates.length > 0) {
-        exPayload.scheduledDates = ex.scheduledDates;
-      }
-      batch.set(doc(db, `patients/${pid}/exercises`, createId('ex')), exPayload);
-    }
-
-    const evs = sample.evaluations[firstPatient.id].slice(0, 2);
-    for (const ev of evs) {
-      const anamnesis = stripUndefinedEntries(ev.anamnesis);
-      const painAssessment = stripUndefinedEntries(ev.painAssessment);
-      const physicalExam = stripUndefinedEntries(ev.physicalExam);
-      const neuroMsk = stripUndefinedEntries(ev.neuroMsk);
-      const bodyComposition = stripUndefinedEntries(ev.bodyComposition);
-      const payload: Record<string, unknown> = {
-        patientId: pid,
-        kinesiologistId: user.uid,
-        date: ev.date,
-        type: ev.type,
-        painRestEva: ev.painRestEva,
-        painMovementEva: ev.painMovementEva,
-        romDegrees: ev.romDegrees,
-        romJointLabel: ev.romJointLabel,
-        strengthDaniels: ev.strengthDaniels,
-        functionalTestName: ev.functionalTestName,
-        functionalScore: ev.functionalScore,
-        clinicalSummary: ev.clinicalSummary,
-        createdAt: serverTimestamp(),
-      };
-      if (anamnesis) payload.anamnesis = anamnesis;
-      if (painAssessment) payload.painAssessment = painAssessment;
-      if (physicalExam) payload.physicalExam = physicalExam;
-      if (neuroMsk) payload.neuroMsk = neuroMsk;
-      if (bodyComposition) payload.bodyComposition = bodyComposition;
-      batch.set(doc(db, `patients/${pid}/evaluations`, createId('eval')), payload);
-    }
-
-    const evo = sample.evolutions[firstPatient.id][0];
-    if (evo) {
-      const evoPayload: Record<string, unknown> = {
-        patientId: pid,
-        kinesiologistId: user.uid,
-        date: evo.date,
-        sessionNumber: evo.sessionNumber,
-        painEva: evo.painEva,
-        mobilityNotes: evo.mobilityNotes,
-        treatmentPerformed: evo.treatmentPerformed,
-        nextPlan: evo.nextPlan ?? '',
-        createdAt: serverTimestamp(),
-      };
-      if (evo.modality) evoPayload.modality = evo.modality;
-      if (evo.therapiesUsed && evo.therapiesUsed.length > 0) {
-        evoPayload.therapiesUsed = evo.therapiesUsed;
-      }
-      if (evo.exercisesPerformed && evo.exercisesPerformed.length > 0) {
-        const cleanExercises = evo.exercisesPerformed
-          .map((item) => stripUndefinedEntries(item))
-          .filter((item): item is Record<string, unknown> => Boolean(item));
-        if (cleanExercises.length > 0) evoPayload.exercisesPerformed = cleanExercises;
-      }
-      batch.set(doc(db, `patients/${pid}/evolutions`, createId('evo')), evoPayload);
-    }
-
-    const rem = sample.reminders[firstPatient.id][0];
-    if (rem) {
-      batch.set(doc(db, `patients/${pid}/reminders`, createId('rem')), {
-        patientId: pid,
-        createdByUid: user.uid,
-        title: rem.title,
-        time: rem.time,
-        days: rem.days,
-        location: rem.location,
-        message: rem.message ?? '',
-        enabled: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
-    }
+    },
+    [],
+  );
 
-    try {
-      await batch.commit();
-      const firstAppt = sample.appointments.find((a) => a.patientId === firstPatient.id);
-      if (firstAppt) {
-        const apptId = createId('appt');
-        await setDoc(doc(db, 'appointments', apptId), {
-          kinesiologistId: user.uid,
-          patientId: pid,
-          patientName: firstPatient.fullName,
-          patientEmail: firstPatient.patientEmail,
-          date: firstAppt.date,
-          time: firstAppt.time,
-          durationMinutes: firstAppt.durationMinutes,
-          sessionType: firstAppt.sessionType,
-          modality: firstAppt.modality,
-          status: firstAppt.status,
-          notes: firstAppt.notes ?? '',
-          createdAt: serverTimestamp(),
+  const ensurePatientAccessPass = useCallback(
+    async (patientId: string) => {
+      if (!user || !isKinesiologistAccount) return;
+      const patient = cloudData.patients.find((p) => p.id === patientId);
+      if (!patient) return;
+      try {
+        const passKey = await derivePatientAccessPassKey(patient.documentId, patient.accessCode);
+        const existingSnap = await getDoc(doc(db, 'patientAccessPasses', passKey));
+        if (!existingSnap.exists()) {
+          await upsertPatientAccessPassDoc(
+            patient.id,
+            patient.documentId,
+            patient.accessCode,
+            patient.kinesiologistId || user.uid,
+          );
+        } else if (existingSnap.data()?.active !== true) {
+          await updateDoc(doc(db, 'patientAccessPasses', passKey), {
+            active: true,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, 'patientAccessPasses');
+      }
+    },
+    [user, isKinesiologistAccount, cloudData.patients, upsertPatientAccessPassDoc],
+  );
+
+  const regeneratePatientAccessCode = useCallback(
+    async (patientId: string): Promise<string> => {
+      if (!user || !isKinesiologistAccount) {
+        throw new Error('Solo el kinesiólogo puede regenerar el código de acceso.');
+      }
+      const patient = cloudData.patients.find((p) => p.id === patientId);
+      if (!patient) {
+        throw new Error('Paciente no encontrado.');
+      }
+
+      const nextCode = generateAccessCode(patient.fullName);
+      try {
+        // Delete old access pass (best effort)
+        try {
+          const oldKey = await derivePatientAccessPassKey(patient.documentId, patient.accessCode);
+          await deleteDoc(doc(db, 'patientAccessPasses', oldKey));
+        } catch {
+          // Ignore if legacy patient had no pass document yet
+        }
+
+        await updateDoc(doc(db, 'patients', patientId), {
+          accessCode: nextCode,
           updatedAt: serverTimestamp(),
         });
-      }
-      setSelectedPatientId(pid);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `patients/${pid}`);
-    }
-  }, [mode, user]);
 
-  // --- CRUD Mutations ---
+        await upsertPatientAccessPassDoc(
+          patientId,
+          patient.documentId,
+          nextCode,
+          patient.kinesiologistId || user.uid,
+        );
+
+        return nextCode;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `patients/${patientId}`);
+        throw error;
+      }
+    },
+    [user, isKinesiologistAccount, cloudData.patients, upsertPatientAccessPassDoc],
+  );
+
+  // --- Full Cloud Database Reset to 0 (Kinesiologist Admin Action) ---
+
+  const deletePatientSubcollections = useCallback(async (patientId: string) => {
+    for (const sub of PATIENT_SUBCOLLECTIONS) {
+      const subPath = `patients/${patientId}/${sub}`;
+      while (true) {
+        const snap = await getDocs(
+          query(collection(db, subPath), where('patientId', '==', patientId), limit(150)),
+        );
+        if (snap.empty) break;
+        const batch = writeBatch(db);
+        for (const d of snap.docs) {
+          batch.delete(d.ref);
+        }
+        await batch.commit();
+        if (snap.docs.length < 150) break;
+      }
+    }
+  }, []);
+
+  const wipeCloudDatabase = useCallback(async (): Promise<{
+    deletedPatients: number;
+    deletedAppointments: number;
+  }> => {
+    if (!user || !isKinesiologistAccount) {
+      throw new Error('Solo el kinesiólogo puede limpiar la base de datos.');
+    }
+
+    let deletedPatients = 0;
+    let deletedAppointments = 0;
+
+    try {
+      // 1. Delete all patients (deleting all 8 subcollections first so parent rules stay valid)
+      while (true) {
+        const patSnap = await getDocs(query(collection(db, 'patients'), limit(100)));
+        if (patSnap.empty) break;
+        for (const patDoc of patSnap.docs) {
+          await deletePatientSubcollections(patDoc.id);
+          await deleteDoc(patDoc.ref);
+          deletedPatients += 1;
+        }
+        if (patSnap.docs.length < 100) break;
+      }
+
+      // 2. Delete all appointments
+      while (true) {
+        const apptSnap = await getDocs(query(collection(db, 'appointments'), limit(200)));
+        if (apptSnap.empty) break;
+        const batch = writeBatch(db);
+        for (const d of apptSnap.docs) {
+          batch.delete(d.ref);
+          deletedAppointments += 1;
+        }
+        await batch.commit();
+        if (apptSnap.docs.length < 200) break;
+      }
+
+      // 3. Delete all patient access passes
+      while (true) {
+        const passSnap = await getDocs(query(collection(db, 'patientAccessPasses'), limit(200)));
+        if (passSnap.empty) break;
+        const batch = writeBatch(db);
+        for (const d of passSnap.docs) {
+          batch.delete(d.ref);
+        }
+        await batch.commit();
+        if (passSnap.docs.length < 200) break;
+      }
+
+      // 4. Delete all patient device links
+      while (true) {
+        const linkSnap = await getDocs(query(collection(db, 'patientLinks'), limit(200)));
+        if (linkSnap.empty) break;
+        const batch = writeBatch(db);
+        for (const d of linkSnap.docs) {
+          batch.delete(d.ref);
+        }
+        await batch.commit();
+        if (linkSnap.docs.length < 200) break;
+      }
+
+      // 5. Clear local IndexedDB jump videos & legacy localStorage keys
+      await clearAllJumpVideos();
+      clearLegacyLocalStorageKeys();
+
+      setCloudData(EMPTY_DATASET);
+      setSelectedPatientId(null);
+
+      return { deletedPatients, deletedAppointments };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, 'patients');
+      throw error;
+    }
+  }, [user, isKinesiologistAccount, deletePatientSubcollections]);
+
+  // --- CRUD Mutations (Cloud Only) ---
 
   const addPatient = useCallback(
     async (
       data: Omit<Patient, 'id' | 'kinesiologistId' | 'kinesiologistName' | 'createdAt' | 'updatedAt'>,
     ): Promise<Patient> => {
+      if (!user) throw new Error('Debes iniciar sesión para registrar pacientes.');
       const id = createId('pat');
       const nowIso = new Date().toISOString();
-      const kineId = mode === 'cloud' && user ? user.uid : 'demo-kine-1';
-      const kineName = mode === 'cloud' && user ? user.displayName || 'Klgo. Franco R López' : 'Klgo. Franco R López';
+      const kineId = user.uid;
+      const kineName = user.displayName || 'Klgo. Franco R López';
 
       const newPatient: Patient = {
         ...data,
         id,
         kinesiologistId: kineId,
         kinesiologistName: kineName,
-        accessCode: data.accessCode.trim().toUpperCase(),
-        patientEmail: data.patientEmail.trim().toLowerCase(),
+        accessCode: normalizePatientAccessCode(data.accessCode),
+        patientEmail: normalizeEmailAddress(data.patientEmail),
         createdAt: nowIso,
         updatedAt: nowIso,
       };
 
-      if (mode === 'cloud') {
-        const path = `patients/${id}`;
-        try {
-          const patientPayload: Record<string, unknown> = {
-            kinesiologistId: kineId,
-            kinesiologistName: kineName,
-            patientEmail: newPatient.patientEmail,
-            fullName: newPatient.fullName.trim(),
-            documentId: newPatient.documentId.trim(),
-            birthDate: newPatient.birthDate.trim(),
-            age: Number(newPatient.age),
-            healthInsurance: newPatient.healthInsurance,
-            phone: (newPatient.phone ?? '').trim(),
-            diagnosis: newPatient.diagnosis.trim().slice(0, 800),
-            phase: newPatient.phase,
-            status: newPatient.status,
-            goals: newPatient.goals.trim(),
-            planTotalSessions: Number(newPatient.planTotalSessions ?? 10),
-            weeklyTargetSessions: Number(newPatient.weeklyTargetSessions ?? 3),
-            accessCode: newPatient.accessCode,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          };
-          if (newPatient.medicalDiagnosis && newPatient.medicalDiagnosis.trim().length > 0) {
-            patientPayload.medicalDiagnosis = newPatient.medicalDiagnosis.trim().slice(0, 300);
-          }
-          if (newPatient.sex === 'Hombre' || newPatient.sex === 'Mujer') {
-            patientPayload.sex = newPatient.sex;
-          }
-          if (newPatient.affectedArea && newPatient.affectedArea.trim().length > 0) {
-            patientPayload.affectedArea = newPatient.affectedArea.trim().slice(0, 80);
-          }
-          if (Array.isArray(newPatient.affectedAreas)) {
-            patientPayload.affectedAreas = sanitizeAffectedAreas(newPatient.affectedAreas);
-          }
-          if (typeof newPatient.weightKg === 'number' && Number.isFinite(newPatient.weightKg)) {
-            patientPayload.weightKg = newPatient.weightKg;
-          }
-          if (typeof newPatient.heightCm === 'number' && Number.isFinite(newPatient.heightCm)) {
-            patientPayload.heightCm = newPatient.heightCm;
-          }
-          await setDoc(doc(db, 'patients', id), patientPayload);
-        } catch (error) {
-          handleFirestoreError(error, OperationType.CREATE, path);
+      const path = `patients/${id}`;
+      try {
+        const patientPayload: Record<string, unknown> = {
+          kinesiologistId: kineId,
+          kinesiologistName: kineName,
+          patientEmail: newPatient.patientEmail,
+          fullName: newPatient.fullName.trim(),
+          documentId: newPatient.documentId.trim(),
+          birthDate: newPatient.birthDate.trim(),
+          age: Number(newPatient.age),
+          healthInsurance: newPatient.healthInsurance,
+          phone: (newPatient.phone ?? '').trim(),
+          diagnosis: newPatient.diagnosis.trim().slice(0, 800),
+          phase: newPatient.phase,
+          status: newPatient.status,
+          goals: newPatient.goals.trim(),
+          planTotalSessions: Number(newPatient.planTotalSessions ?? 10),
+          weeklyTargetSessions: Number(newPatient.weeklyTargetSessions ?? 3),
+          accessCode: newPatient.accessCode,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (newPatient.medicalDiagnosis && newPatient.medicalDiagnosis.trim().length > 0) {
+          patientPayload.medicalDiagnosis = newPatient.medicalDiagnosis.trim().slice(0, 300);
         }
-      } else {
-        setDemoData((prev) => ({
-          ...prev,
-          patients: [newPatient, ...prev.patients],
-          exercises: { ...prev.exercises, [id]: [] },
-          evolutions: { ...prev.evolutions, [id]: [] },
-          evaluations: { ...prev.evaluations, [id]: [] },
-          bodyCompositions: { ...prev.bodyCompositions, [id]: [] },
-          workoutLogs: { ...prev.workoutLogs, [id]: [] },
-          reminders: { ...prev.reminders, [id]: [] },
-        }));
+        if (newPatient.sex === 'Hombre' || newPatient.sex === 'Mujer') {
+          patientPayload.sex = newPatient.sex;
+        }
+        if (newPatient.affectedArea && newPatient.affectedArea.trim().length > 0) {
+          patientPayload.affectedArea = newPatient.affectedArea.trim().slice(0, 80);
+        }
+        if (Array.isArray(newPatient.affectedAreas)) {
+          patientPayload.affectedAreas = sanitizeAffectedAreas(newPatient.affectedAreas);
+        }
+        if (typeof newPatient.weightKg === 'number' && Number.isFinite(newPatient.weightKg)) {
+          patientPayload.weightKg = newPatient.weightKg;
+        }
+        if (typeof newPatient.heightCm === 'number' && Number.isFinite(newPatient.heightCm)) {
+          patientPayload.heightCm = newPatient.heightCm;
+        }
+
+        // Write patient doc FIRST so security rules on patientAccessPasses can verify exists(patients/{id})
+        await setDoc(doc(db, 'patients', id), patientPayload);
+        await upsertPatientAccessPassDoc(id, newPatient.documentId, newPatient.accessCode, kineId);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
       }
+
       setSelectedPatientId(id);
       return newPatient;
     },
-    [mode, user],
+    [user, upsertPatientAccessPassDoc],
   );
 
   const updatePatient = useCallback(
@@ -850,52 +1136,80 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       patientId: string,
       patch: Partial<Omit<Patient, 'id' | 'kinesiologistId' | 'createdAt' | 'updatedAt'>>,
     ) => {
+      if (!user) return;
       const sanitizedPatch = Object.fromEntries(
         Object.entries(patch).filter(([, v]) => v !== undefined),
       ) as Partial<Omit<Patient, 'id' | 'kinesiologistId' | 'createdAt' | 'updatedAt'>>;
+      if (typeof sanitizedPatch.patientEmail === 'string') {
+        sanitizedPatch.patientEmail = normalizeEmailAddress(sanitizedPatch.patientEmail);
+      }
+      if (typeof sanitizedPatch.accessCode === 'string') {
+        sanitizedPatch.accessCode = normalizePatientAccessCode(sanitizedPatch.accessCode);
+      }
 
-      if (mode === 'cloud') {
-        const path = `patients/${patientId}`;
-        try {
-          await updateDoc(doc(db, 'patients', patientId), {
-            ...sanitizedPatch,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (error) {
-          handleFirestoreError(error, OperationType.UPDATE, path);
+      const prevPatient = cloudData.patients.find((p) => p.id === patientId);
+      const path = `patients/${patientId}`;
+      try {
+        await updateDoc(doc(db, 'patients', patientId), {
+          ...sanitizedPatch,
+          updatedAt: serverTimestamp(),
+        });
+
+        // Keep RUT+Código access pass synchronized if either credential changed
+        if (
+          prevPatient &&
+          (sanitizedPatch.documentId !== undefined || sanitizedPatch.accessCode !== undefined)
+        ) {
+          const nextDoc = sanitizedPatch.documentId ?? prevPatient.documentId;
+          const nextCode = sanitizedPatch.accessCode ?? prevPatient.accessCode;
+          try {
+            const oldKey = await derivePatientAccessPassKey(
+              prevPatient.documentId,
+              prevPatient.accessCode,
+            );
+            const newKey = await derivePatientAccessPassKey(nextDoc, nextCode);
+            if (oldKey !== newKey) {
+              await deleteDoc(doc(db, 'patientAccessPasses', oldKey)).catch(() => {});
+              await upsertPatientAccessPassDoc(
+                patientId,
+                nextDoc,
+                nextCode,
+                prevPatient.kinesiologistId || user.uid,
+              );
+            }
+          } catch {
+            // Ignore if invalid intermediate key
+          }
         }
-      } else {
-        const nowIso = new Date().toISOString();
-        setDemoData((prev) => ({
-          ...prev,
-          patients: prev.patients.map((p) =>
-            p.id === patientId ? { ...p, ...sanitizedPatch, updatedAt: nowIso } : p,
-          ),
-        }));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [mode],
+    [user, cloudData.patients, upsertPatientAccessPassDoc],
   );
 
   const deletePatient = useCallback(
     async (patientId: string) => {
-      if (mode === 'cloud') {
-        const path = `patients/${patientId}`;
-        try {
-          await deleteDoc(doc(db, 'patients', patientId));
-        } catch (error) {
-          handleFirestoreError(error, OperationType.DELETE, path);
+      if (!user) return;
+      const target = cloudData.patients.find((p) => p.id === patientId);
+      const path = `patients/${patientId}`;
+      try {
+        await deletePatientSubcollections(patientId);
+        if (target) {
+          try {
+            const passKey = await derivePatientAccessPassKey(target.documentId, target.accessCode);
+            await deleteDoc(doc(db, 'patientAccessPasses', passKey));
+          } catch {
+            // Best-effort pass deletion
+          }
         }
-      } else {
-        setDemoData((prev) => {
-          const nextPatients = prev.patients.filter((p) => p.id !== patientId);
-          const nextAppointments = prev.appointments.filter((a) => a.patientId !== patientId);
-          return { ...prev, patients: nextPatients, appointments: nextAppointments };
-        });
+        await deleteDoc(doc(db, 'patients', patientId));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, path);
       }
       setSelectedPatientId((curr) => (curr === patientId ? null : curr));
     },
-    [mode],
+    [user, cloudData.patients, deletePatientSubcollections],
   );
 
   const addExercise = useCallback(
@@ -903,62 +1217,41 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       patientId: string,
       data: Omit<PrescribedExercise, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt' | 'updatedAt'>,
     ) => {
+      if (!user) return;
       const id = createId('ex');
-      const nowIso = new Date().toISOString();
-      const kineId = mode === 'cloud' && user ? user.uid : 'demo-kine-1';
-
+      const kineId = user.uid;
       const cleanScheduledDates = Array.isArray(data.scheduledDates)
         ? Array.from(new Set(data.scheduledDates.map((d) => d.trim()).filter(Boolean))).sort()
         : undefined;
 
-      const newExercise: PrescribedExercise = {
-        ...data,
-        id,
-        patientId,
-        kinesiologistId: kineId,
-        scheduledDates: cleanScheduledDates && cleanScheduledDates.length > 0 ? cleanScheduledDates : undefined,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-
-      if (mode === 'cloud') {
-        const path = `patients/${patientId}/exercises/${id}`;
-        try {
-          const payload: Record<string, unknown> = {
-            patientId,
-            kinesiologistId: kineId,
-            title: data.title.trim(),
-            location: data.location,
-            category: data.category.trim(),
-            sets: Number(data.sets),
-            reps: data.reps.trim(),
-            restSeconds: Number(data.restSeconds),
-            load: (data.load ?? '').trim(),
-            frequency: data.frequency.trim(),
-            tips: data.tips.trim(),
-            caution: (data.caution ?? '').trim(),
-            active: data.active,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          };
-          if (cleanScheduledDates && cleanScheduledDates.length > 0) {
-            payload.scheduledDates = cleanScheduledDates;
-          }
-          await setDoc(doc(db, `patients/${patientId}/exercises`, id), payload);
-        } catch (error) {
-          handleFirestoreError(error, OperationType.CREATE, path);
+      const path = `patients/${patientId}/exercises/${id}`;
+      try {
+        const payload: Record<string, unknown> = {
+          patientId,
+          kinesiologistId: kineId,
+          title: data.title.trim(),
+          location: data.location,
+          category: data.category.trim(),
+          sets: Number(data.sets),
+          reps: data.reps.trim(),
+          restSeconds: Number(data.restSeconds),
+          load: (data.load ?? '').trim(),
+          frequency: data.frequency.trim(),
+          tips: data.tips.trim(),
+          caution: (data.caution ?? '').trim(),
+          active: data.active,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (cleanScheduledDates && cleanScheduledDates.length > 0) {
+          payload.scheduledDates = cleanScheduledDates;
         }
-      } else {
-        setDemoData((prev) => ({
-          ...prev,
-          exercises: {
-            ...prev.exercises,
-            [patientId]: [newExercise, ...(prev.exercises[patientId] ?? [])],
-          },
-        }));
+        await setDoc(doc(db, `patients/${patientId}/exercises`, id), payload);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [mode, user],
+    [user],
   );
 
   const updateExercise = useCallback(
@@ -971,62 +1264,36 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       for (const [k, v] of Object.entries(patch)) {
         if (v !== undefined) cleanPatch[k] = v;
       }
-      if (mode === 'cloud') {
-        const path = `patients/${patientId}/exercises/${exerciseId}`;
-        try {
-          await updateDoc(doc(db, `patients/${patientId}/exercises`, exerciseId), {
-            ...cleanPatch,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (error) {
-          handleFirestoreError(error, OperationType.UPDATE, path);
-        }
-      } else {
-        const nowIso = new Date().toISOString();
-        setDemoData((prev) => ({
-          ...prev,
-          exercises: {
-            ...prev.exercises,
-            [patientId]: (prev.exercises[patientId] ?? []).map((ex) =>
-              ex.id === exerciseId ? { ...ex, ...patch, updatedAt: nowIso } : ex,
-            ),
-          },
-        }));
+      const path = `patients/${patientId}/exercises/${exerciseId}`;
+      try {
+        await updateDoc(doc(db, `patients/${patientId}/exercises`, exerciseId), {
+          ...cleanPatch,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [mode],
+    [],
   );
 
-  const deleteExercise = useCallback(
-    async (patientId: string, exerciseId: string) => {
-      if (mode === 'cloud') {
-        const path = `patients/${patientId}/exercises/${exerciseId}`;
-        try {
-          await deleteDoc(doc(db, `patients/${patientId}/exercises`, exerciseId));
-        } catch (error) {
-          handleFirestoreError(error, OperationType.DELETE, path);
-        }
-      } else {
-        setDemoData((prev) => ({
-          ...prev,
-          exercises: {
-            ...prev.exercises,
-            [patientId]: (prev.exercises[patientId] ?? []).filter((ex) => ex.id !== exerciseId),
-          },
-        }));
-      }
-    },
-    [mode],
-  );
+  const deleteExercise = useCallback(async (patientId: string, exerciseId: string) => {
+    const path = `patients/${patientId}/exercises/${exerciseId}`;
+    try {
+      await deleteDoc(doc(db, `patients/${patientId}/exercises`, exerciseId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }, []);
 
   const addEvolution = useCallback(
     async (
       patientId: string,
       data: Omit<ClinicalEvolution, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
     ) => {
+      if (!user) return;
       const id = createId('evo');
-      const nowIso = new Date().toISOString();
-      const kineId = mode === 'cloud' && user ? user.uid : 'demo-kine-1';
+      const kineId = user.uid;
 
       const cleanTherapies = (data.therapiesUsed ?? []).map((t) => t.trim()).filter(Boolean);
       const cleanExercises = (data.exercisesPerformed ?? [])
@@ -1040,153 +1307,131 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
           ...(ex.notes?.trim() ? { notes: ex.notes.trim() } : {}),
         }));
 
-      const newEvo: ClinicalEvolution = {
-        ...data,
-        id,
-        patientId,
-        kinesiologistId: kineId,
-        mobilityNotes: data.mobilityNotes.trim(),
-        treatmentPerformed: data.treatmentPerformed.trim(),
-        nextPlan: data.nextPlan?.trim() ? data.nextPlan.trim() : undefined,
-        therapiesUsed: cleanTherapies.length > 0 ? cleanTherapies : undefined,
-        exercisesPerformed: cleanExercises.length > 0 ? cleanExercises : undefined,
-        createdAt: nowIso,
-      };
+      const cleanDuration =
+        typeof data.workDurationMinutes === 'number' && Number.isFinite(data.workDurationMinutes)
+          ? Math.round(data.workDurationMinutes)
+          : undefined;
 
-      if (mode === 'cloud') {
-        const path = `patients/${patientId}/evolutions/${id}`;
-        try {
-          const payload: Record<string, unknown> = {
-            patientId,
-            kinesiologistId: kineId,
-            date: data.date,
-            sessionNumber: Number(data.sessionNumber),
-            painEva: Number(data.painEva),
-            mobilityNotes: data.mobilityNotes.trim(),
-            treatmentPerformed: data.treatmentPerformed.trim(),
-            nextPlan: (data.nextPlan ?? '').trim(),
-            createdAt: serverTimestamp(),
-          };
-          if (data.modality) payload.modality = data.modality;
-          if (cleanTherapies.length > 0) payload.therapiesUsed = cleanTherapies;
-          if (cleanExercises.length > 0) payload.exercisesPerformed = cleanExercises;
-          await setDoc(doc(db, `patients/${patientId}/evolutions`, id), payload);
-        } catch (error) {
-          handleFirestoreError(error, OperationType.CREATE, path);
-        }
-      } else {
-        setDemoData((prev) => ({
-          ...prev,
-          evolutions: {
-            ...prev.evolutions,
-            [patientId]: [...(prev.evolutions[patientId] ?? []), newEvo],
-          },
-        }));
+      const path = `patients/${patientId}/evolutions/${id}`;
+      try {
+        const payload: Record<string, unknown> = {
+          patientId,
+          kinesiologistId: kineId,
+          date: data.date,
+          sessionNumber: Number(data.sessionNumber),
+          painEva: Number(data.painEva),
+          mobilityNotes: data.mobilityNotes.trim(),
+          treatmentPerformed: data.treatmentPerformed.trim(),
+          nextPlan: (data.nextPlan ?? '').trim(),
+          createdAt: serverTimestamp(),
+        };
+        if (data.modality) payload.modality = data.modality;
+        if (cleanDuration !== undefined) payload.workDurationMinutes = cleanDuration;
+        if (cleanTherapies.length > 0) payload.therapiesUsed = cleanTherapies;
+        if (cleanExercises.length > 0) payload.exercisesPerformed = cleanExercises;
+        await setDoc(doc(db, `patients/${patientId}/evolutions`, id), payload);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [mode, user],
+    [user],
   );
 
-  const deleteEvolution = useCallback(
-    async (patientId: string, evolutionId: string) => {
-      if (mode === 'cloud') {
-        const path = `patients/${patientId}/evolutions/${evolutionId}`;
-        try {
-          await deleteDoc(doc(db, `patients/${patientId}/evolutions`, evolutionId));
-        } catch (error) {
-          handleFirestoreError(error, OperationType.DELETE, path);
-        }
-      } else {
-        setDemoData((prev) => ({
-          ...prev,
-          evolutions: {
-            ...prev.evolutions,
-            [patientId]: (prev.evolutions[patientId] ?? []).filter((ev) => ev.id !== evolutionId),
-          },
-        }));
+  const updateEvolution = useCallback(
+    async (
+      patientId: string,
+      evolutionId: string,
+      patch: Partial<Omit<ClinicalEvolution, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>>,
+    ) => {
+      const cleanPatch: Record<string, unknown> = {};
+      if (patch.date !== undefined) cleanPatch.date = patch.date;
+      if (patch.sessionNumber !== undefined) cleanPatch.sessionNumber = Number(patch.sessionNumber);
+      if (patch.modality !== undefined) cleanPatch.modality = patch.modality;
+      if (
+        typeof patch.workDurationMinutes === 'number' &&
+        Number.isFinite(patch.workDurationMinutes)
+      ) {
+        cleanPatch.workDurationMinutes = Math.round(patch.workDurationMinutes);
+      }
+      if (patch.painEva !== undefined) cleanPatch.painEva = Number(patch.painEva);
+      if (patch.mobilityNotes !== undefined) cleanPatch.mobilityNotes = patch.mobilityNotes.trim();
+      if (patch.treatmentPerformed !== undefined) {
+        cleanPatch.treatmentPerformed = patch.treatmentPerformed.trim();
+      }
+      if (patch.nextPlan !== undefined) cleanPatch.nextPlan = patch.nextPlan.trim();
+      if (patch.therapiesUsed !== undefined) {
+        cleanPatch.therapiesUsed = patch.therapiesUsed.map((t) => t.trim()).filter(Boolean);
+      }
+      if (patch.exercisesPerformed !== undefined) {
+        cleanPatch.exercisesPerformed = patch.exercisesPerformed
+          .filter((ex) => ex.name.trim().length > 0)
+          .map((ex, idx) => ({
+            id: ex.id?.trim() ? ex.id.trim() : `${evolutionId}-ex-${idx + 1}`,
+            name: ex.name.trim(),
+            ...(ex.sets?.trim() ? { sets: ex.sets.trim() } : {}),
+            ...(ex.reps?.trim() ? { reps: ex.reps.trim() } : {}),
+            ...(ex.load?.trim() ? { load: ex.load.trim() } : {}),
+            ...(ex.notes?.trim() ? { notes: ex.notes.trim() } : {}),
+          }));
+      }
+
+      const path = `patients/${patientId}/evolutions/${evolutionId}`;
+      try {
+        await updateDoc(doc(db, `patients/${patientId}/evolutions`, evolutionId), cleanPatch);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [mode],
+    [],
   );
+
+  const deleteEvolution = useCallback(async (patientId: string, evolutionId: string) => {
+    const path = `patients/${patientId}/evolutions/${evolutionId}`;
+    try {
+      await deleteDoc(doc(db, `patients/${patientId}/evolutions`, evolutionId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }, []);
 
   const addEvaluation = useCallback(
     async (
       patientId: string,
       data: Omit<ClinicalEvaluation, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
     ) => {
+      if (!user) return;
       const id = createId('eval');
-      const nowIso = new Date().toISOString();
-      const kineId = mode === 'cloud' && user ? user.uid : 'demo-kine-1';
+      const kineId = user.uid;
+      const path = `patients/${patientId}/evaluations/${id}`;
 
-      const newEval: ClinicalEvaluation = {
-        ...data,
-        id,
-        patientId,
-        kinesiologistId: kineId,
-        createdAt: nowIso,
-      };
+      try {
+        const anamnesis = stripUndefinedEntries(data.anamnesis);
+        const painAssessment = stripUndefinedEntries(data.painAssessment);
+        const physicalExam = stripUndefinedEntries(data.physicalExam);
+        const neuroMsk = stripUndefinedEntries(data.neuroMsk);
+        const bodyComposition = stripUndefinedEntries(data.bodyComposition);
+        const payload: Record<string, unknown> = {
+          patientId,
+          kinesiologistId: kineId,
+          date: data.date,
+          type: data.type,
+          painRestEva: Number(data.painRestEva),
+          painMovementEva: Number(data.painMovementEva),
+          romDegrees: Number(data.romDegrees),
+          romJointLabel: data.romJointLabel.trim(),
+          strengthDaniels: Number(data.strengthDaniels),
+          functionalTestName: data.functionalTestName.trim(),
+          functionalScore: Number(data.functionalScore),
+          clinicalSummary: data.clinicalSummary.trim(),
+          createdAt: serverTimestamp(),
+        };
+        if (anamnesis) payload.anamnesis = anamnesis;
+        if (painAssessment) payload.painAssessment = painAssessment;
+        if (physicalExam) payload.physicalExam = physicalExam;
+        if (neuroMsk) payload.neuroMsk = neuroMsk;
+        if (bodyComposition) payload.bodyComposition = bodyComposition;
+        await setDoc(doc(db, `patients/${patientId}/evaluations`, id), payload);
 
-      if (mode === 'cloud') {
-        const path = `patients/${patientId}/evaluations/${id}`;
-        try {
-          const anamnesis = stripUndefinedEntries(data.anamnesis);
-          const painAssessment = stripUndefinedEntries(data.painAssessment);
-          const physicalExam = stripUndefinedEntries(data.physicalExam);
-          const neuroMsk = stripUndefinedEntries(data.neuroMsk);
-          const bodyComposition = stripUndefinedEntries(data.bodyComposition);
-          const payload: Record<string, unknown> = {
-            patientId,
-            kinesiologistId: kineId,
-            date: data.date,
-            type: data.type,
-            painRestEva: Number(data.painRestEva),
-            painMovementEva: Number(data.painMovementEva),
-            romDegrees: Number(data.romDegrees),
-            romJointLabel: data.romJointLabel.trim(),
-            strengthDaniels: Number(data.strengthDaniels),
-            functionalTestName: data.functionalTestName.trim(),
-            functionalScore: Number(data.functionalScore),
-            clinicalSummary: data.clinicalSummary.trim(),
-            createdAt: serverTimestamp(),
-          };
-          if (anamnesis) payload.anamnesis = anamnesis;
-          if (painAssessment) payload.painAssessment = painAssessment;
-          if (physicalExam) payload.physicalExam = physicalExam;
-          if (neuroMsk) payload.neuroMsk = neuroMsk;
-          if (bodyComposition) payload.bodyComposition = bodyComposition;
-          await setDoc(doc(db, `patients/${patientId}/evaluations`, id), payload);
-
-          const bcWeight = data.bodyComposition?.weightKg;
-          const bcHeight = data.bodyComposition?.heightCm;
-          const diagnosisSync = buildPatientDiagnosisSyncPatch({
-            anamnesis: data.anamnesis,
-            clinicalSummary: data.clinicalSummary,
-          });
-          const hasWeight = typeof bcWeight === 'number' && Number.isFinite(bcWeight);
-          const hasHeight = typeof bcHeight === 'number' && Number.isFinite(bcHeight);
-          const hasDiagnosisSync =
-            diagnosisSync.medicalDiagnosis !== undefined || diagnosisSync.diagnosis !== undefined;
-
-          if (hasWeight || hasHeight || hasDiagnosisSync) {
-            const patientSyncPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
-            if (hasWeight) {
-              patientSyncPatch.weightKg = bcWeight;
-            }
-            if (hasHeight) {
-              patientSyncPatch.heightCm = bcHeight;
-            }
-            if (diagnosisSync.medicalDiagnosis !== undefined) {
-              patientSyncPatch.medicalDiagnosis = diagnosisSync.medicalDiagnosis;
-            }
-            if (diagnosisSync.diagnosis !== undefined) {
-              patientSyncPatch.diagnosis = diagnosisSync.diagnosis;
-            }
-            await updateDoc(doc(db, 'patients', patientId), patientSyncPatch);
-          }
-        } catch (error) {
-          handleFirestoreError(error, OperationType.CREATE, path);
-        }
-      } else {
         const bcWeight = data.bodyComposition?.weightKg;
         const bcHeight = data.bodyComposition?.heightCm;
         const diagnosisSync = buildPatientDiagnosisSyncPatch({
@@ -1198,30 +1443,23 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         const hasDiagnosisSync =
           diagnosisSync.medicalDiagnosis !== undefined || diagnosisSync.diagnosis !== undefined;
 
-        setDemoData((prev) => ({
-          ...prev,
-          patients:
-            hasWeight || hasHeight || hasDiagnosisSync
-              ? prev.patients.map((p) =>
-                  p.id === patientId
-                    ? {
-                        ...p,
-                        ...(hasWeight ? { weightKg: bcWeight } : {}),
-                        ...(hasHeight ? { heightCm: bcHeight } : {}),
-                        ...diagnosisSync,
-                        updatedAt: nowIso,
-                      }
-                    : p,
-                )
-              : prev.patients,
-          evaluations: {
-            ...prev.evaluations,
-            [patientId]: [...(prev.evaluations[patientId] ?? []), newEval],
-          },
-        }));
+        if (hasWeight || hasHeight || hasDiagnosisSync) {
+          const patientSyncPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+          if (hasWeight) patientSyncPatch.weightKg = bcWeight;
+          if (hasHeight) patientSyncPatch.heightCm = bcHeight;
+          if (diagnosisSync.medicalDiagnosis !== undefined) {
+            patientSyncPatch.medicalDiagnosis = diagnosisSync.medicalDiagnosis;
+          }
+          if (diagnosisSync.diagnosis !== undefined) {
+            patientSyncPatch.diagnosis = diagnosisSync.diagnosis;
+          }
+          await updateDoc(doc(db, 'patients', patientId), patientSyncPatch);
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [mode, user],
+    [user],
   );
 
   const addBodyComposition = useCallback(
@@ -1229,114 +1467,174 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       patientId: string,
       data: Omit<BodyCompositionRecord, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
     ) => {
+      if (!user) return;
       const id = createId('bc');
-      const nowIso = new Date().toISOString();
-      const kineId = mode === 'cloud' && user ? user.uid : 'demo-kine-1';
+      const kineId = user.uid;
+      const path = `patients/${patientId}/bodyCompositions/${id}`;
 
-      const cleanRecord: BodyCompositionRecord = {
-        ...data,
-        id,
-        patientId,
-        kinesiologistId: kineId,
-        notes: data.notes?.trim() ? data.notes.trim() : undefined,
-        createdAt: nowIso,
-      };
-
-      if (mode === 'cloud') {
-        const path = `patients/${patientId}/bodyCompositions/${id}`;
-        try {
-          const payload: Record<string, unknown> = {
-            patientId,
-            kinesiologistId: kineId,
-            date: data.date,
-            weightKg: Number(data.weightKg),
-            createdAt: serverTimestamp(),
-          };
-          const optionalNumericKeys: Array<keyof typeof data> = [
-            'heightCm',
-            'fatFreeMassKg',
-            'bodyScore',
-            'bodyFatPercent',
-            'totalFatMassKg',
-            'visceralFatLevel',
-            'muscleMassKg',
-            'musclePercent',
-            'skeletalMuscleMassKg',
-            'proteinMassKg',
-            'proteinPercent',
-            'bodyWaterKg',
-            'bodyWaterPercent',
-            'boneMineralMassKg',
-            'boneMineralPercent',
-          ];
-          for (const key of optionalNumericKeys) {
-            const val = data[key];
-            if (typeof val === 'number' && Number.isFinite(val)) {
-              payload[key] = val;
-            }
+      try {
+        const payload: Record<string, unknown> = {
+          patientId,
+          kinesiologistId: kineId,
+          date: data.date,
+          weightKg: Number(data.weightKg),
+          createdAt: serverTimestamp(),
+        };
+        const optionalNumericKeys: Array<keyof typeof data> = [
+          'heightCm',
+          'fatFreeMassKg',
+          'bodyScore',
+          'bodyFatPercent',
+          'totalFatMassKg',
+          'visceralFatLevel',
+          'muscleMassKg',
+          'musclePercent',
+          'skeletalMuscleMassKg',
+          'proteinMassKg',
+          'proteinPercent',
+          'bodyWaterKg',
+          'bodyWaterPercent',
+          'boneMineralMassKg',
+          'boneMineralPercent',
+        ];
+        for (const key of optionalNumericKeys) {
+          const val = data[key];
+          if (typeof val === 'number' && Number.isFinite(val)) {
+            payload[key] = val;
           }
-          if (cleanRecord.notes) {
-            payload.notes = cleanRecord.notes;
-          }
-          await setDoc(doc(db, `patients/${patientId}/bodyCompositions`, id), payload);
-
-          // Sync latest weight (and height if provided) to the Patient clinical header
-          const patientSyncPatch: Record<string, unknown> = {
-            weightKg: Number(data.weightKg),
-            updatedAt: serverTimestamp(),
-          };
-          if (typeof data.heightCm === 'number' && Number.isFinite(data.heightCm)) {
-            patientSyncPatch.heightCm = data.heightCm;
-          }
-          await updateDoc(doc(db, 'patients', patientId), patientSyncPatch);
-        } catch (error) {
-          handleFirestoreError(error, OperationType.CREATE, path);
         }
-      } else {
-        setDemoData((prev) => ({
-          ...prev,
-          patients: prev.patients.map((p) =>
-            p.id === patientId
-              ? {
-                  ...p,
-                  weightKg: Number(data.weightKg),
-                  ...(typeof data.heightCm === 'number' && Number.isFinite(data.heightCm)
-                    ? { heightCm: data.heightCm }
-                    : {}),
-                  updatedAt: nowIso,
-                }
-              : p,
-          ),
-          bodyCompositions: {
-            ...prev.bodyCompositions,
-            [patientId]: [...(prev.bodyCompositions[patientId] ?? []), cleanRecord],
-          },
-        }));
+        if (data.notes?.trim()) {
+          payload.notes = data.notes.trim();
+        }
+        await setDoc(doc(db, `patients/${patientId}/bodyCompositions`, id), payload);
+
+        const patientSyncPatch: Record<string, unknown> = {
+          weightKg: Number(data.weightKg),
+          updatedAt: serverTimestamp(),
+        };
+        if (typeof data.heightCm === 'number' && Number.isFinite(data.heightCm)) {
+          patientSyncPatch.heightCm = data.heightCm;
+        }
+        await updateDoc(doc(db, 'patients', patientId), patientSyncPatch);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [mode, user],
+    [user],
   );
 
-  const deleteBodyComposition = useCallback(
-    async (patientId: string, recordId: string) => {
-      if (mode === 'cloud') {
-        const path = `patients/${patientId}/bodyCompositions/${recordId}`;
-        try {
-          await deleteDoc(doc(db, `patients/${patientId}/bodyCompositions`, recordId));
-        } catch (error) {
-          handleFirestoreError(error, OperationType.DELETE, path);
+  const deleteBodyComposition = useCallback(async (patientId: string, recordId: string) => {
+    const path = `patients/${patientId}/bodyCompositions/${recordId}`;
+    try {
+      await deleteDoc(doc(db, `patients/${patientId}/bodyCompositions`, recordId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }, []);
+
+  const addJumpAssessment = useCallback(
+    async (
+      patientId: string,
+      data: Omit<JumpAssessmentRecord, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
+    ) => {
+      if (!user) return;
+      const id = createId('jmp');
+      const kineId = user.uid;
+      const cleanProtocols = sanitizeJumpProtocols(data.protocols);
+
+      const mirrored: Omit<JumpAssessmentRecord, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'> = {
+        ...data,
+        protocols: cleanProtocols,
+        cmjStandardCm: data.cmjStandardCm ?? cleanProtocols?.cmj_hip?.bipodal?.jump1Cm,
+        cmjStandardFlightMs:
+          data.cmjStandardFlightMs ?? cleanProtocols?.cmj_hip?.bipodal?.jump1FlightMs,
+        abalakovCm: data.abalakovCm ?? cleanProtocols?.cmj_free?.bipodal?.jump1Cm,
+        abalakovFlightMs:
+          data.abalakovFlightMs ?? cleanProtocols?.cmj_free?.bipodal?.jump1FlightMs,
+        slCmjLeftCm: data.slCmjLeftCm ?? cleanProtocols?.sl_cmj_hip?.left?.jump1Cm,
+        slCmjLeftFlightMs:
+          data.slCmjLeftFlightMs ?? cleanProtocols?.sl_cmj_hip?.left?.jump1FlightMs,
+        slCmjRightCm: data.slCmjRightCm ?? cleanProtocols?.sl_cmj_hip?.right?.jump1Cm,
+        slCmjRightFlightMs:
+          data.slCmjRightFlightMs ?? cleanProtocols?.sl_cmj_hip?.right?.jump1FlightMs,
+        rjJump1Cm: data.rjJump1Cm ?? cleanProtocols?.rj3_hip?.bipodal?.jump1Cm,
+        rjJump1FlightMs: data.rjJump1FlightMs ?? cleanProtocols?.rj3_hip?.bipodal?.jump1FlightMs,
+        rjJump2Cm: data.rjJump2Cm ?? cleanProtocols?.rj3_hip?.bipodal?.jump2Cm,
+        rjJump2FlightMs: data.rjJump2FlightMs ?? cleanProtocols?.rj3_hip?.bipodal?.jump2FlightMs,
+        rjJump3Cm: data.rjJump3Cm ?? cleanProtocols?.rj3_hip?.bipodal?.jump3Cm,
+        rjJump3FlightMs: data.rjJump3FlightMs ?? cleanProtocols?.rj3_hip?.bipodal?.jump3FlightMs,
+        rjAvgContactTimeMs:
+          data.rjAvgContactTimeMs ?? cleanProtocols?.rj3_hip?.bipodal?.contactTimeMs,
+        notes: data.notes?.trim() ? data.notes.trim() : undefined,
+      };
+
+      const path = `patients/${patientId}/jumpAssessments/${id}`;
+      try {
+        const payload: Record<string, unknown> = {
+          patientId,
+          kinesiologistId: kineId,
+          date: mirrored.date,
+          createdAt: serverTimestamp(),
+        };
+        if (cleanProtocols) {
+          payload.protocols = cleanProtocols;
         }
-      } else {
-        setDemoData((prev) => ({
-          ...prev,
-          bodyCompositions: {
-            ...prev.bodyCompositions,
-            [patientId]: (prev.bodyCompositions[patientId] ?? []).filter((r) => r.id !== recordId),
-          },
-        }));
+        const optionalNumericKeys: Array<keyof typeof mirrored> = [
+          'cmjStandardCm',
+          'cmjStandardFlightMs',
+          'abalakovCm',
+          'abalakovFlightMs',
+          'slCmjLeftCm',
+          'slCmjLeftFlightMs',
+          'slCmjRightCm',
+          'slCmjRightFlightMs',
+          'rjJump1Cm',
+          'rjJump1FlightMs',
+          'rjJump2Cm',
+          'rjJump2FlightMs',
+          'rjJump3Cm',
+          'rjJump3FlightMs',
+          'rjAvgContactTimeMs',
+        ];
+        for (const key of optionalNumericKeys) {
+          const val = mirrored[key];
+          if (typeof val === 'number' && Number.isFinite(val)) {
+            payload[key] = val;
+          }
+        }
+        if (mirrored.notes) {
+          payload.notes = mirrored.notes;
+        }
+        await setDoc(doc(db, `patients/${patientId}/jumpAssessments`, id), payload);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [mode],
+    [user],
+  );
+
+  const deleteJumpAssessment = useCallback(
+    async (patientId: string, recordId: string) => {
+      const targetRecord = (cloudData.jumpAssessments[patientId] ?? []).find(
+        (r) => r.id === recordId,
+      );
+      if (targetRecord?.protocols) {
+        const videoIds = Object.values(targetRecord.protocols)
+          .map((p) => p?.videoId)
+          .filter((vid): vid is string => Boolean(vid));
+        for (const vid of videoIds) {
+          void deleteJumpVideo(vid);
+        }
+      }
+
+      const path = `patients/${patientId}/jumpAssessments/${recordId}`;
+      try {
+        await deleteDoc(doc(db, `patients/${patientId}/jumpAssessments`, recordId));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    },
+    [cloudData.jumpAssessments],
   );
 
   const logWorkout = useCallback(
@@ -1344,48 +1642,30 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       patientId: string,
       data: Omit<WorkoutLog, 'id' | 'patientId' | 'authorUid' | 'createdAt'>,
     ) => {
+      if (!user) return;
       const id = createId('log');
-      const nowIso = new Date().toISOString();
-      const authorUid = mode === 'cloud' && user ? user.uid : `demo-patient-${patientId}`;
+      const authorUid = user.uid;
+      const path = `patients/${patientId}/workoutLogs/${id}`;
 
-      const newLog: WorkoutLog = {
-        ...data,
-        id,
-        patientId,
-        authorUid,
-        createdAt: nowIso,
-      };
-
-      if (mode === 'cloud') {
-        const path = `patients/${patientId}/workoutLogs/${id}`;
-        try {
-          await setDoc(doc(db, `patients/${patientId}/workoutLogs`, id), {
-            patientId,
-            exerciseId: data.exerciseId,
-            exerciseTitle: data.exerciseTitle.trim(),
-            authorUid,
-            date: data.date,
-            location: data.location,
-            painEva: Number(data.painEva),
-            rpe: Number(data.rpe),
-            completedSets: Number(data.completedSets),
-            notes: (data.notes ?? '').trim(),
-            createdAt: serverTimestamp(),
-          });
-        } catch (error) {
-          handleFirestoreError(error, OperationType.CREATE, path);
-        }
-      } else {
-        setDemoData((prev) => ({
-          ...prev,
-          workoutLogs: {
-            ...prev.workoutLogs,
-            [patientId]: [...(prev.workoutLogs[patientId] ?? []), newLog],
-          },
-        }));
+      try {
+        await setDoc(doc(db, `patients/${patientId}/workoutLogs`, id), {
+          patientId,
+          exerciseId: data.exerciseId,
+          exerciseTitle: data.exerciseTitle.trim(),
+          authorUid,
+          date: data.date,
+          location: data.location,
+          painEva: Number(data.painEva),
+          rpe: Number(data.rpe),
+          completedSets: Number(data.completedSets),
+          notes: (data.notes ?? '').trim(),
+          createdAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [mode, user],
+    [user],
   );
 
   const addReminder = useCallback(
@@ -1393,150 +1673,99 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       patientId: string,
       data: Omit<DailyReminder, 'id' | 'patientId' | 'createdByUid' | 'createdAt' | 'updatedAt'>,
     ) => {
+      if (!user) return;
       const id = createId('rem');
-      const nowIso = new Date().toISOString();
-      const creatorUid = mode === 'cloud' && user ? user.uid : 'demo-kine-1';
+      const creatorUid = user.uid;
+      const path = `patients/${patientId}/reminders/${id}`;
 
-      const newRem: DailyReminder = {
-        ...data,
-        id,
-        patientId,
-        createdByUid: creatorUid,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-
-      if (mode === 'cloud') {
-        const path = `patients/${patientId}/reminders/${id}`;
-        try {
-          await setDoc(doc(db, `patients/${patientId}/reminders`, id), {
-            patientId,
-            createdByUid: creatorUid,
-            title: data.title.trim(),
-            time: data.time,
-            days: data.days,
-            location: data.location,
-            message: (data.message ?? '').trim(),
-            enabled: data.enabled,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } catch (error) {
-          handleFirestoreError(error, OperationType.CREATE, path);
-        }
-      } else {
-        setDemoData((prev) => ({
-          ...prev,
-          reminders: {
-            ...prev.reminders,
-            [patientId]: [...(prev.reminders[patientId] ?? []), newRem],
-          },
-        }));
+      try {
+        await setDoc(doc(db, `patients/${patientId}/reminders`, id), {
+          patientId,
+          createdByUid: creatorUid,
+          title: data.title.trim(),
+          time: data.time,
+          days: data.days,
+          location: data.location,
+          message: (data.message ?? '').trim(),
+          enabled: data.enabled,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [mode, user],
+    [user],
   );
 
   const toggleReminder = useCallback(
     async (patientId: string, reminderId: string, enabled: boolean) => {
-      if (mode === 'cloud') {
-        const path = `patients/${patientId}/reminders/${reminderId}`;
-        try {
-          await updateDoc(doc(db, `patients/${patientId}/reminders`, reminderId), {
-            enabled,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (error) {
-          handleFirestoreError(error, OperationType.UPDATE, path);
-        }
-      } else {
-        const nowIso = new Date().toISOString();
-        setDemoData((prev) => ({
-          ...prev,
-          reminders: {
-            ...prev.reminders,
-            [patientId]: (prev.reminders[patientId] ?? []).map((r) =>
-              r.id === reminderId ? { ...r, enabled, updatedAt: nowIso } : r,
-            ),
-          },
-        }));
+      const path = `patients/${patientId}/reminders/${reminderId}`;
+      try {
+        await updateDoc(doc(db, `patients/${patientId}/reminders`, reminderId), {
+          enabled,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [mode],
+    [],
   );
 
-  const deleteReminder = useCallback(
-    async (patientId: string, reminderId: string) => {
-      if (mode === 'cloud') {
-        const path = `patients/${patientId}/reminders/${reminderId}`;
-        try {
-          await deleteDoc(doc(db, `patients/${patientId}/reminders`, reminderId));
-        } catch (error) {
-          handleFirestoreError(error, OperationType.DELETE, path);
-        }
-      } else {
-        setDemoData((prev) => ({
-          ...prev,
-          reminders: {
-            ...prev.reminders,
-            [patientId]: (prev.reminders[patientId] ?? []).filter((r) => r.id !== reminderId),
-          },
-        }));
-      }
-    },
-    [mode],
-  );
+  const deleteReminder = useCallback(async (patientId: string, reminderId: string) => {
+    const path = `patients/${patientId}/reminders/${reminderId}`;
+    try {
+      await deleteDoc(doc(db, `patients/${patientId}/reminders`, reminderId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }, []);
 
   const addAppointment = useCallback(
     async (
       data: Omit<Appointment, 'id' | 'kinesiologistId' | 'createdAt' | 'updatedAt'>,
     ): Promise<Appointment> => {
+      if (!user) throw new Error('Debes iniciar sesión para agendar citas.');
       const id = createId('appt');
       const nowIso = new Date().toISOString();
-      const kineId = mode === 'cloud' && user ? user.uid : 'demo-kine-1';
+      const kineId = user.uid;
 
       const newAppt: Appointment = {
         ...data,
         id,
         kinesiologistId: kineId,
         patientName: data.patientName.trim(),
-        patientEmail: data.patientEmail.trim().toLowerCase(),
+        patientEmail: normalizeEmailAddress(data.patientEmail),
         notes: (data.notes ?? '').trim(),
         createdAt: nowIso,
         updatedAt: nowIso,
       };
 
-      if (mode === 'cloud') {
-        const path = `appointments/${id}`;
-        try {
-          await setDoc(doc(db, 'appointments', id), {
-            kinesiologistId: kineId,
-            patientId: newAppt.patientId,
-            patientName: newAppt.patientName,
-            patientEmail: newAppt.patientEmail,
-            date: newAppt.date,
-            time: newAppt.time,
-            durationMinutes: Number(newAppt.durationMinutes),
-            sessionType: newAppt.sessionType,
-            modality: newAppt.modality,
-            status: newAppt.status,
-            notes: newAppt.notes ?? '',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } catch (error) {
-          handleFirestoreError(error, OperationType.CREATE, path);
-        }
-      } else {
-        setDemoData((prev) => ({
-          ...prev,
-          appointments: [...prev.appointments, newAppt],
-        }));
+      const path = `appointments/${id}`;
+      try {
+        await setDoc(doc(db, 'appointments', id), {
+          kinesiologistId: kineId,
+          patientId: newAppt.patientId,
+          patientName: newAppt.patientName,
+          patientEmail: newAppt.patientEmail,
+          date: newAppt.date,
+          time: newAppt.time,
+          durationMinutes: Number(newAppt.durationMinutes),
+          sessionType: newAppt.sessionType,
+          modality: newAppt.modality,
+          status: newAppt.status,
+          notes: newAppt.notes ?? '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
       }
 
       return newAppt;
     },
-    [mode, user],
+    [user],
   );
 
   const updateAppointment = useCallback(
@@ -1544,103 +1773,184 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       appointmentId: string,
       patch: Partial<Omit<Appointment, 'id' | 'kinesiologistId' | 'patientId' | 'createdAt' | 'updatedAt'>>,
     ) => {
-      if (mode === 'cloud') {
-        const path = `appointments/${appointmentId}`;
-        try {
-          await updateDoc(doc(db, 'appointments', appointmentId), {
-            ...patch,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (error) {
-          handleFirestoreError(error, OperationType.UPDATE, path);
-        }
-      } else {
-        const nowIso = new Date().toISOString();
-        setDemoData((prev) => ({
-          ...prev,
-          appointments: prev.appointments.map((a) =>
-            a.id === appointmentId ? { ...a, ...patch, updatedAt: nowIso } : a,
-          ),
-        }));
+      const path = `appointments/${appointmentId}`;
+      try {
+        await updateDoc(doc(db, 'appointments', appointmentId), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [mode],
+    [],
   );
 
-  const deleteAppointment = useCallback(
-    async (appointmentId: string) => {
-      if (mode === 'cloud') {
-        const path = `appointments/${appointmentId}`;
-        try {
-          await deleteDoc(doc(db, 'appointments', appointmentId));
-        } catch (error) {
-          handleFirestoreError(error, OperationType.DELETE, path);
+  const deleteAppointment = useCallback(async (appointmentId: string) => {
+    const path = `appointments/${appointmentId}`;
+    try {
+      await deleteDoc(doc(db, 'appointments', appointmentId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }, []);
+
+  const upsertDailyCheckIn = useCallback(
+    async (
+      patientId: string,
+      date: string,
+      patch: {
+        wellness?: WellnessScores;
+        rpe?: number;
+        waterMl?: number;
+        waterGoalMl?: number;
+      },
+    ) => {
+      if (!user) return;
+      const checkInId = `chk-${date}`;
+      const authorUid = user.uid;
+      const patientRecord = cloudData.patients.find((p) => p.id === patientId);
+      const defaultGoal = calculateWaterGoalMl(patientRecord?.weightKg);
+      const existingList = cloudData.dailyCheckIns[patientId] ?? [];
+      const existing = existingList.find((c) => c.date === date || c.id === checkInId);
+
+      const hasExistingWellness = Boolean(existing?.wellness);
+      const hasExistingRpe = typeof existing?.rpe === 'number';
+
+      const nextWellness = hasExistingWellness ? existing?.wellness : patch.wellness;
+      const nextWellnessTotal = hasExistingWellness
+        ? existing?.wellnessTotal
+        : nextWellness
+          ? calculateWellnessTotal(nextWellness)
+          : undefined;
+      const nextRpe = hasExistingRpe
+        ? existing?.rpe
+        : patch.rpe !== undefined
+          ? Math.round(patch.rpe)
+          : undefined;
+      const nextWaterMl =
+        patch.waterMl !== undefined
+          ? Math.max(0, Math.min(10000, Math.round(patch.waterMl)))
+          : (existing?.waterMl ?? 0);
+      const nextWaterGoalMl =
+        patch.waterGoalMl !== undefined
+          ? Math.max(1000, Math.min(6000, Math.round(patch.waterGoalMl)))
+          : (existing?.waterGoalMl ?? defaultGoal);
+
+      const path = `patients/${patientId}/dailyCheckIns/${checkInId}`;
+      try {
+        if (existing) {
+          const updatePayload: Record<string, unknown> = {
+            authorUid,
+            waterMl: nextWaterMl,
+            waterGoalMl: nextWaterGoalMl,
+            updatedAt: serverTimestamp(),
+          };
+          if (!hasExistingWellness && nextWellness && nextWellnessTotal !== undefined) {
+            updatePayload.wellness = nextWellness;
+            updatePayload.wellnessTotal = nextWellnessTotal;
+          }
+          if (!hasExistingRpe && nextRpe !== undefined) {
+            updatePayload.rpe = nextRpe;
+          }
+          await updateDoc(doc(db, `patients/${patientId}/dailyCheckIns`, checkInId), updatePayload);
+        } else {
+          const createPayload: Record<string, unknown> = {
+            patientId,
+            authorUid,
+            date,
+            waterMl: nextWaterMl,
+            waterGoalMl: nextWaterGoalMl,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (nextWellness && nextWellnessTotal !== undefined) {
+            createPayload.wellness = nextWellness;
+            createPayload.wellnessTotal = nextWellnessTotal;
+          }
+          if (nextRpe !== undefined) {
+            createPayload.rpe = nextRpe;
+          }
+          await setDoc(doc(db, `patients/${patientId}/dailyCheckIns`, checkInId), createPayload);
         }
-      } else {
-        setDemoData((prev) => ({
-          ...prev,
-          appointments: prev.appointments.filter((a) => a.id !== appointmentId),
-        }));
+      } catch (error) {
+        handleFirestoreError(error, existing ? OperationType.UPDATE : OperationType.CREATE, path);
       }
     },
-    [mode],
+    [user, cloudData.patients, cloudData.dailyCheckIns],
   );
 
   const getExercises = useCallback(
-    (patientId: string) => activeData.exercises[patientId] ?? [],
-    [activeData.exercises],
+    (patientId: string) => cloudData.exercises[patientId] ?? [],
+    [cloudData.exercises],
   );
   const getEvolutions = useCallback(
-    (patientId: string) => activeData.evolutions[patientId] ?? [],
-    [activeData.evolutions],
+    (patientId: string) => cloudData.evolutions[patientId] ?? [],
+    [cloudData.evolutions],
   );
   const getEvaluations = useCallback(
-    (patientId: string) => activeData.evaluations[patientId] ?? [],
-    [activeData.evaluations],
+    (patientId: string) => cloudData.evaluations[patientId] ?? [],
+    [cloudData.evaluations],
   );
   const getBodyCompositions = useCallback(
-    (patientId: string) => activeData.bodyCompositions[patientId] ?? [],
-    [activeData.bodyCompositions],
+    (patientId: string) => cloudData.bodyCompositions[patientId] ?? [],
+    [cloudData.bodyCompositions],
+  );
+  const getJumpAssessments = useCallback(
+    (patientId: string) => cloudData.jumpAssessments[patientId] ?? [],
+    [cloudData.jumpAssessments],
   );
   const getWorkoutLogs = useCallback(
-    (patientId: string) => activeData.workoutLogs[patientId] ?? [],
-    [activeData.workoutLogs],
+    (patientId: string) => cloudData.workoutLogs[patientId] ?? [],
+    [cloudData.workoutLogs],
   );
   const getReminders = useCallback(
-    (patientId: string) => activeData.reminders[patientId] ?? [],
-    [activeData.reminders],
+    (patientId: string) => cloudData.reminders[patientId] ?? [],
+    [cloudData.reminders],
+  );
+  const getDailyCheckIns = useCallback(
+    (patientId: string) => cloudData.dailyCheckIns[patientId] ?? [],
+    [cloudData.dailyCheckIns],
   );
 
   const value: ClinicalStoreContextValue = {
     mode,
     role,
+    canSwitchRole,
+    isKinesiologistAccount,
+    isCodeLinkedSession,
     authReady,
     user,
     authError,
+    clearAuthError,
     isLoadingCloud,
-    patients: activeData.patients,
-    appointments: activeData.appointments,
+    patients: cloudData.patients,
+    appointments: cloudData.appointments,
     selectedPatientId,
     setSelectedPatientId,
-    setRole,
-    enterDemoMode,
-    exitToGateway,
+    setRole: handleSetRole,
     signInWithGoogle,
+    signInWithAccessCode,
     signOutUser,
-    resetDemoData,
-    seedCloudDemoData,
+    ensurePatientAccessPass,
+    regeneratePatientAccessCode,
+    wipeCloudDatabase,
     getExercises,
     getEvolutions,
     getEvaluations,
     getBodyCompositions,
+    getJumpAssessments,
     getWorkoutLogs,
     getReminders,
-    allExercisesByPatient: activeData.exercises,
-    allEvolutionsByPatient: activeData.evolutions,
-    allEvaluationsByPatient: activeData.evaluations,
-    allBodyCompositionsByPatient: activeData.bodyCompositions,
-    allWorkoutLogsByPatient: activeData.workoutLogs,
-    allRemindersByPatient: activeData.reminders,
+    getDailyCheckIns,
+    allExercisesByPatient: cloudData.exercises,
+    allEvolutionsByPatient: cloudData.evolutions,
+    allEvaluationsByPatient: cloudData.evaluations,
+    allBodyCompositionsByPatient: cloudData.bodyCompositions,
+    allJumpAssessmentsByPatient: cloudData.jumpAssessments,
+    allWorkoutLogsByPatient: cloudData.workoutLogs,
+    allRemindersByPatient: cloudData.reminders,
+    allDailyCheckInsByPatient: cloudData.dailyCheckIns,
     addPatient,
     updatePatient,
     deletePatient,
@@ -1648,10 +1958,13 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     updateExercise,
     deleteExercise,
     addEvolution,
+    updateEvolution,
     deleteEvolution,
     addEvaluation,
     addBodyComposition,
     deleteBodyComposition,
+    addJumpAssessment,
+    deleteJumpAssessment,
     logWorkout,
     addReminder,
     toggleReminder,
@@ -1659,6 +1972,7 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     addAppointment,
     updateAppointment,
     deleteAppointment,
+    upsertDailyCheckIn,
   };
 
   return <ClinicalStoreContext.Provider value={value}>{children}</ClinicalStoreContext.Provider>;

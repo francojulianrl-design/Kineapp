@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addDaysIso,
+  buildDailyReadinessTrend,
   buildExercisesByDateMap,
   buildMonthlyCalendarGrid,
   buildPatientDiagnosisSyncPatch,
@@ -14,11 +15,18 @@ import {
   calculatePainTrend,
   calculatePatientSessionMetrics,
   calculateStreakDays,
+  calculateWaterGoalMl,
   calculateWeeklyActivity,
+  calculateWellnessTotal,
+  canUserSwitchRole,
   describeBodyScore,
+  describeHydrationStatus,
   describeRelativeDaysEs,
+  describeRpeLevel,
   describeVisceralFatLevel,
+  describeWellnessStatus,
   detectTreatmentZone,
+  formatLitersEs,
   formatTreatmentAreasSummary,
   generateAccessCode,
   getBlockedSessionDatesForPatient,
@@ -26,7 +34,10 @@ import {
   getNextPatientAppointment,
   getUpcomingPatientAppointments,
   inferPatientSex,
+  isKinesiologistEmail,
+  normalizeEmailAddress,
   resolvePatientTreatmentZones,
+  resolveRoleForAuthenticatedEmail,
   resolveSyncedPatientDiagnoses,
   sanitizeAffectedAreas,
   sanitizeScheduledDates,
@@ -34,6 +45,7 @@ import {
   toggleTreatmentZone,
   validateAppointmentInput,
   validateBodyCompositionInput,
+  validateDailyCheckInInput,
   validateEvaluationInput,
   validateEvolutionInput,
   validateExerciseInput,
@@ -45,6 +57,7 @@ import type {
   BodyCompositionRecord,
   ClinicalEvaluation,
   ClinicalEvolution,
+  DailyCheckIn,
   Patient,
   PrescribedExercise,
   WorkoutLog,
@@ -1065,15 +1078,50 @@ test('multi-zone anatomical helpers toggle, sanitize, and resolve multiple zones
 
   // formatTreatmentAreasSummary stays within Firestore 80-char limit
   const summary = formatTreatmentAreasSummary([
+    'cabeza',
     'cervical',
     'hombro-der',
-    'hombro-izq',
+    'brazo-der',
+    'antebrazo-der',
+    'mano-der',
     'espalda-alta',
     'lumbar',
-    'rodilla-der',
+    'muslo-der',
+    'pantorrilla-izq',
+    'pie-der',
   ]);
   assert.ok(summary.length <= 80);
-  assert.ok(summary.startsWith('Columna cervical, Hombro derecho'));
+  assert.ok(summary.startsWith('Cabeza, Columna cervical'));
+
+  // Newly added full-body regions are accepted by sanitizeAffectedAreas & detectTreatmentZone
+  assert.deepEqual(
+    sanitizeAffectedAreas([
+      'cabeza',
+      'brazo-izq',
+      'antebrazo-der',
+      'mano-izq',
+      'muslo-der',
+      'pantorrilla-izq',
+      'pie-der',
+    ]),
+    ['cabeza', 'brazo-izq', 'antebrazo-der', 'mano-izq', 'muslo-der', 'pantorrilla-izq', 'pie-der'],
+  );
+  assert.deepEqual(detectTreatmentZone('Desgarro isquiotibial muslo izquierdo'), {
+    zoneId: 'muslo-izq',
+    label: 'Muslo izquierdo',
+  });
+  assert.deepEqual(detectTreatmentZone('Desgarro gemelo pantorrilla derecha'), {
+    zoneId: 'pantorrilla-der',
+    label: 'Pantorrilla derecha',
+  });
+  assert.deepEqual(detectTreatmentZone('Fascitis plantar pie izquierdo'), {
+    zoneId: 'pie-izq',
+    label: 'Pie izquierdo',
+  });
+  assert.deepEqual(detectTreatmentZone('Dolor ATM y cefalea tensional'), {
+    zoneId: 'cabeza',
+    label: 'Cabeza',
+  });
 });
 
 test('diagnosis sync helpers resolve medical & kinesic diagnoses and build evaluation-to-patient sync patches', () => {
@@ -1250,6 +1298,110 @@ test('getUpcomingPatientAppointments, describeRelativeDaysEs, and buildExercises
   );
 });
 
+test('automatic role detection resolves kinesiologist vs patient accounts and enforces cloud role-switch permissions', () => {
+  assert.equal(normalizeEmailAddress('  FrancoJulianRL@gmail.com '), 'francojulianrl@gmail.com');
+  assert.equal(isKinesiologistEmail('francojulianrl@gmail.com'), true);
+  assert.equal(isKinesiologistEmail('  FRANCOJULIANRL@GMAIL.COM  '), true);
+  assert.equal(isKinesiologistEmail('paciente@gmail.com'), false);
+  assert.equal(isKinesiologistEmail(''), false);
+  assert.equal(isKinesiologistEmail(null), false);
+  assert.equal(isKinesiologistEmail(undefined), false);
 
+  assert.equal(resolveRoleForAuthenticatedEmail('francojulianrl@gmail.com'), 'kinesiologist');
+  assert.equal(resolveRoleForAuthenticatedEmail('  FrancoJulianRL@Gmail.com '), 'kinesiologist');
+  assert.equal(resolveRoleForAuthenticatedEmail('sofia.mendez@gmail.com'), 'patient');
+  assert.equal(resolveRoleForAuthenticatedEmail(null), 'patient');
 
+  // Cloud mode: only kinesiologist can switch roles; patients are locked to Patient App
+  assert.equal(canUserSwitchRole('cloud', 'francojulianrl@gmail.com'), true);
+  assert.equal(canUserSwitchRole('cloud', 'sofia.mendez@gmail.com'), false);
+  assert.equal(canUserSwitchRole('cloud', null), false);
 
+  // Gateway mode: unauthenticated users cannot switch roles
+  assert.equal(canUserSwitchRole('gateway', null), false);
+  assert.equal(canUserSwitchRole('gateway', 'francojulianrl@gmail.com'), false);
+});
+
+test('daily wellness, Borg CR-10 RPE, hydration goals, validators, and readiness trend work accurately', () => {
+  assert.equal(calculateWaterGoalMl(undefined), 2500);
+  assert.equal(calculateWaterGoalMl(61), 2250); // 61 * 35 = 2135 -> nearest 250 = 2250
+  assert.equal(calculateWaterGoalMl(84), 3000); // 84 * 35 = 2940 -> nearest 250 = 3000
+  assert.equal(calculateWaterGoalMl(40), 1750); // clamped floor
+
+  const total = calculateWellnessTotal({ sleep: 4, fatigue: 4, soreness: 4, stress: 5, mood: 4 });
+  assert.equal(total, 21);
+  assert.equal(describeWellnessStatus(21).label, 'Óptimo');
+  assert.equal(describeWellnessStatus(17).label, 'Moderado');
+  assert.equal(describeWellnessStatus(12).label, 'Fatiga');
+
+  assert.equal(describeRpeLevel(2).zone, 'Recuperación');
+  assert.equal(describeRpeLevel(6).label, 'Moderado alto');
+  assert.equal(describeRpeLevel(10).zone, 'Máximo');
+
+  assert.equal(describeHydrationStatus(500, 2500).label, 'Baja');
+  assert.equal(describeHydrationStatus(1500, 2500).label, 'En progreso');
+  assert.equal(describeHydrationStatus(2250, 2500).label, 'Óptima');
+  assert.equal(formatLitersEs(1500), '1,5 L');
+  assert.equal(formatLitersEs(2000), '2 L');
+
+  assert.equal(
+    validateDailyCheckInInput({
+      date: '2026-12-19',
+      wellness: { sleep: 4, fatigue: 4, soreness: 4, stress: 4, mood: 5 },
+      rpe: 6,
+      waterMl: 1500,
+      waterGoalMl: 2250,
+    }),
+    null,
+  );
+  assert.ok(
+    validateDailyCheckInInput({
+      date: '2026-12-19',
+      wellness: { sleep: 6, fatigue: 4, soreness: 4, stress: 4, mood: 5 },
+      waterMl: 1500,
+      waterGoalMl: 2250,
+    }),
+  );
+  assert.ok(
+    validateDailyCheckInInput({
+      date: '2026-12-19',
+      rpe: 11,
+      waterMl: 1500,
+      waterGoalMl: 2250,
+    }),
+  );
+
+  const checkIns: DailyCheckIn[] = [
+    {
+      id: 'chk-2026-12-17',
+      patientId: 'p-1',
+      authorUid: 'u-1',
+      date: '2026-12-17',
+      wellness: { sleep: 3, fatigue: 3, soreness: 3, stress: 4, mood: 4 },
+      wellnessTotal: 17,
+      rpe: 7,
+      waterMl: 1750,
+      waterGoalMl: 2250,
+      createdAt: '2026-12-17T10:00:00Z',
+      updatedAt: '2026-12-17T18:00:00Z',
+    },
+    {
+      id: 'chk-2026-12-19',
+      patientId: 'p-1',
+      authorUid: 'u-1',
+      date: '2026-12-19',
+      wellness: { sleep: 5, fatigue: 4, soreness: 4, stress: 4, mood: 5 },
+      wellnessTotal: 22,
+      rpe: 5,
+      waterMl: 2000,
+      waterGoalMl: 2250,
+      createdAt: '2026-12-19T10:00:00Z',
+      updatedAt: '2026-12-19T18:00:00Z',
+    },
+  ];
+  const trend = buildDailyReadinessTrend(checkIns, [], 2250, 10);
+  assert.equal(trend.length, 2);
+  assert.equal(trend[0].wellnessTotal, 17);
+  assert.equal(trend[1].wellnessTotal, 22);
+  assert.equal(trend[1].waterLiters, 2);
+});

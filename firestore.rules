@@ -20,6 +20,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidPassKey(id) {
+      return id is string && id.size() == 40 && id.matches('^[a-f0-9]{40}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -39,11 +43,21 @@ service cloud.firestore {
       return isVerified() && patientData.kinesiologistId == request.auth.uid;
     }
 
-    function isLinkedPatient(patientData) {
-      return isVerified() && (
-        (patientData.patientUid is string && patientData.patientUid == request.auth.uid) ||
-        (patientData.patientEmail is string && patientData.patientEmail.size() > 0 && patientData.patientEmail == request.auth.token.email)
-      );
+    function hasValidPatientLink(patientId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/patientLinks/$(request.auth.uid))
+        && get(/databases/$(database)/documents/patientLinks/$(request.auth.uid)).data.patientId == patientId
+        && exists(/databases/$(database)/documents/patientAccessPasses/$(get(/databases/$(database)/documents/patientLinks/$(request.auth.uid)).data.passKey))
+        && get(/databases/$(database)/documents/patientAccessPasses/$(get(/databases/$(database)/documents/patientLinks/$(request.auth.uid)).data.passKey)).data.active == true;
+    }
+
+    function isLinkedPatient(patientId, patientData) {
+      return (
+        isVerified() && (
+          (patientData.patientUid is string && patientData.patientUid == request.auth.uid) ||
+          (patientData.patientEmail is string && patientData.patientEmail.size() > 0 && patientData.patientEmail == request.auth.token.email)
+        )
+      ) || hasValidPatientLink(patientId);
     }
 
     function getPatientDoc(patientId) {
@@ -93,14 +107,17 @@ service cloud.firestore {
         && (!('affectedArea' in data) || (data.affectedArea is string && data.affectedArea.size() <= 80))
         && (!('affectedAreas' in data) || (
           data.affectedAreas is list &&
-          data.affectedAreas.size() <= 15 &&
+          data.affectedAreas.size() <= 28 &&
           (data.affectedAreas.size() == 0 || (
             data.affectedAreas[0] is string &&
             data.affectedAreas.hasOnly([
-              'cervical', 'hombro-der', 'hombro-izq', 'espalda-alta', 'lumbar',
-              'codo-der', 'codo-izq', 'muneca-der', 'muneca-izq',
-              'cadera-der', 'cadera-izq', 'rodilla-der', 'rodilla-izq',
-              'tobillo-der', 'tobillo-izq'
+              'cabeza', 'cervical', 'espalda-alta', 'lumbar',
+              'hombro-der', 'hombro-izq', 'brazo-der', 'brazo-izq',
+              'codo-der', 'codo-izq', 'antebrazo-der', 'antebrazo-izq',
+              'muneca-der', 'muneca-izq', 'mano-der', 'mano-izq',
+              'cadera-der', 'cadera-izq', 'muslo-der', 'muslo-izq',
+              'rodilla-der', 'rodilla-izq', 'pantorrilla-der', 'pantorrilla-izq',
+              'tobillo-der', 'tobillo-izq', 'pie-der', 'pie-izq'
             ])
           ))
         ))
@@ -150,7 +167,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'patientId', 'kinesiologistId', 'date', 'sessionNumber', 'modality',
-          'painEva', 'therapiesUsed', 'exercisesPerformed',
+          'workDurationMinutes', 'painEva', 'therapiesUsed', 'exercisesPerformed',
           'mobilityNotes', 'treatmentPerformed', 'nextPlan', 'createdAt'
         ])
         && isValidId(data.patientId) && data.patientId == patientId
@@ -158,6 +175,7 @@ service cloud.firestore {
         && data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && data.sessionNumber is number && data.sessionNumber >= 1 && data.sessionNumber <= 500
         && (!('modality' in data) || (data.modality is string && data.modality in ['Consulta', 'Domicilio', 'Online']))
+        && (!('workDurationMinutes' in data) || (data.workDurationMinutes is number && data.workDurationMinutes >= 5 && data.workDurationMinutes <= 240))
         && data.painEva is number && data.painEva >= 0 && data.painEva <= 10
         && (!('therapiesUsed' in data) || (data.therapiesUsed is list && data.therapiesUsed.size() <= 20))
         && (!('exercisesPerformed' in data) || (data.exercisesPerformed is list && data.exercisesPerformed.size() <= 30))
@@ -343,6 +361,121 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidJumpSeries(s, maxCm) {
+      return s is map
+        && s.keys().hasOnly([
+          'jump1Cm', 'jump1FlightMs',
+          'jump2Cm', 'jump2FlightMs',
+          'jump3Cm', 'jump3FlightMs',
+          'contactTimeMs'
+        ])
+        && isOptNum(s, 'jump1Cm', 1, maxCm)
+        && isOptNum(s, 'jump1FlightMs', 100, 1200)
+        && isOptNum(s, 'jump2Cm', 1, maxCm)
+        && isOptNum(s, 'jump2FlightMs', 100, 1200)
+        && isOptNum(s, 'jump3Cm', 1, maxCm)
+        && isOptNum(s, 'jump3FlightMs', 100, 1200)
+        && isOptNum(s, 'contactTimeMs', 80, 1000);
+    }
+
+    function isValidJumpProtocolData(p, maxCm) {
+      return p is map
+        && p.keys().hasOnly([
+          'bipodal', 'left', 'right', 'dropHeightCm',
+          'videoId', 'videoUrl', 'videoName'
+        ])
+        && (!('bipodal' in p) || isValidJumpSeries(p.bipodal, maxCm))
+        && (!('left' in p) || isValidJumpSeries(p.left, maxCm))
+        && (!('right' in p) || isValidJumpSeries(p.right, maxCm))
+        && isOptNum(p, 'dropHeightCm', 5, 100)
+        && (!('videoId' in p) || isValidId(p.videoId))
+        && (!('videoUrl' in p) || (p.videoUrl is string && p.videoUrl.size() <= 500 && p.videoUrl.matches('^https://.*$')))
+        && isOptStr(p, 'videoName', 160);
+    }
+
+    function isValidJumpProtocolsMap(protocols) {
+      return protocols is map
+        && protocols.size() <= 16
+        && protocols.keys().hasOnly([
+          'cmj_hip', 'cmj_free', 'rj3_hip', 'rj3_free',
+          'dj_hip', 'dj_free', 'dj3_hip', 'dj3_free',
+          'sl_cmj_hip', 'sl_cmj_free', 'sl_rj3_hip', 'sl_rj3_free',
+          'sl_dj_hip', 'sl_dj_free', 'sl_dj3_hip', 'sl_dj3_free'
+        ])
+        && (!('cmj_hip' in protocols) || isValidJumpProtocolData(protocols.cmj_hip, 120))
+        && (!('cmj_free' in protocols) || isValidJumpProtocolData(protocols.cmj_free, 120))
+        && (!('rj3_hip' in protocols) || isValidJumpProtocolData(protocols.rj3_hip, 120))
+        && (!('rj3_free' in protocols) || isValidJumpProtocolData(protocols.rj3_free, 120))
+        && (!('dj_hip' in protocols) || isValidJumpProtocolData(protocols.dj_hip, 120))
+        && (!('dj_free' in protocols) || isValidJumpProtocolData(protocols.dj_free, 120))
+        && (!('dj3_hip' in protocols) || isValidJumpProtocolData(protocols.dj3_hip, 120))
+        && (!('dj3_free' in protocols) || isValidJumpProtocolData(protocols.dj3_free, 120))
+        && (!('sl_cmj_hip' in protocols) || isValidJumpProtocolData(protocols.sl_cmj_hip, 90))
+        && (!('sl_cmj_free' in protocols) || isValidJumpProtocolData(protocols.sl_cmj_free, 90))
+        && (!('sl_rj3_hip' in protocols) || isValidJumpProtocolData(protocols.sl_rj3_hip, 90))
+        && (!('sl_rj3_free' in protocols) || isValidJumpProtocolData(protocols.sl_rj3_free, 90))
+        && (!('sl_dj_hip' in protocols) || isValidJumpProtocolData(protocols.sl_dj_hip, 90))
+        && (!('sl_dj_free' in protocols) || isValidJumpProtocolData(protocols.sl_dj_free, 90))
+        && (!('sl_dj3_hip' in protocols) || isValidJumpProtocolData(protocols.sl_dj3_hip, 90))
+        && (!('sl_dj3_free' in protocols) || isValidJumpProtocolData(protocols.sl_dj3_free, 90));
+    }
+
+    function isValidJumpAssessment(data, patientId) {
+      return data.keys().hasAll([
+          'patientId', 'kinesiologistId', 'date', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'patientId', 'kinesiologistId', 'date', 'protocols',
+          'cmjStandardCm', 'cmjStandardFlightMs',
+          'abalakovCm', 'abalakovFlightMs',
+          'slCmjLeftCm', 'slCmjLeftFlightMs',
+          'slCmjRightCm', 'slCmjRightFlightMs',
+          'rjJump1Cm', 'rjJump1FlightMs',
+          'rjJump2Cm', 'rjJump2FlightMs',
+          'rjJump3Cm', 'rjJump3FlightMs',
+          'rjAvgContactTimeMs',
+          'notes', 'createdAt'
+        ])
+        && isValidId(data.patientId) && data.patientId == patientId
+        && isValidId(data.kinesiologistId)
+        && data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && (!('protocols' in data) || isValidJumpProtocolsMap(data.protocols))
+        && isOptNum(data, 'cmjStandardCm', 1, 120)
+        && isOptNum(data, 'cmjStandardFlightMs', 100, 1200)
+        && isOptNum(data, 'abalakovCm', 1, 120)
+        && isOptNum(data, 'abalakovFlightMs', 100, 1200)
+        && isOptNum(data, 'slCmjLeftCm', 1, 90)
+        && isOptNum(data, 'slCmjLeftFlightMs', 100, 1200)
+        && isOptNum(data, 'slCmjRightCm', 1, 90)
+        && isOptNum(data, 'slCmjRightFlightMs', 100, 1200)
+        && isOptNum(data, 'rjJump1Cm', 1, 120)
+        && isOptNum(data, 'rjJump1FlightMs', 100, 1200)
+        && isOptNum(data, 'rjJump2Cm', 1, 120)
+        && isOptNum(data, 'rjJump2FlightMs', 100, 1200)
+        && isOptNum(data, 'rjJump3Cm', 1, 120)
+        && isOptNum(data, 'rjJump3FlightMs', 100, 1200)
+        && isOptNum(data, 'rjAvgContactTimeMs', 80, 1000)
+        && (
+          ('protocols' in data && data.protocols.size() >= 1) ||
+          ('cmjStandardCm' in data) ||
+          ('cmjStandardFlightMs' in data) ||
+          ('abalakovCm' in data) ||
+          ('abalakovFlightMs' in data) ||
+          ('slCmjLeftCm' in data) ||
+          ('slCmjLeftFlightMs' in data) ||
+          ('slCmjRightCm' in data) ||
+          ('slCmjRightFlightMs' in data) ||
+          ('rjJump1Cm' in data) ||
+          ('rjJump1FlightMs' in data) ||
+          ('rjJump2Cm' in data) ||
+          ('rjJump2FlightMs' in data) ||
+          ('rjJump3Cm' in data) ||
+          ('rjJump3FlightMs' in data)
+        )
+        && isOptStr(data, 'notes', 400)
+        && data.createdAt is timestamp;
+    }
+
     function isValidWorkoutLog(data, patientId) {
       return data.keys().hasAll([
           'patientId', 'exerciseId', 'exerciseTitle', 'authorUid',
@@ -413,10 +546,126 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidWellnessMap(m) {
+      return m is map
+        && m.keys().hasAll(['sleep', 'fatigue', 'soreness', 'stress', 'mood'])
+        && m.keys().hasOnly(['sleep', 'fatigue', 'soreness', 'stress', 'mood'])
+        && m.sleep is number && m.sleep >= 1 && m.sleep <= 5
+        && m.fatigue is number && m.fatigue >= 1 && m.fatigue <= 5
+        && m.soreness is number && m.soreness >= 1 && m.soreness <= 5
+        && m.stress is number && m.stress >= 1 && m.stress <= 5
+        && m.mood is number && m.mood >= 1 && m.mood <= 5;
+    }
+
+    function isValidDailyCheckIn(data, patientId) {
+      return data.keys().hasAll([
+          'patientId', 'authorUid', 'date', 'waterMl', 'waterGoalMl',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'patientId', 'authorUid', 'date', 'wellness', 'wellnessTotal',
+          'rpe', 'waterMl', 'waterGoalMl', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.patientId) && data.patientId == patientId
+        && isValidId(data.authorUid) && data.authorUid == request.auth.uid
+        && data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && (!('wellness' in data) || isValidWellnessMap(data.wellness))
+        && (!('wellnessTotal' in data) || (data.wellnessTotal is number && data.wellnessTotal >= 5 && data.wellnessTotal <= 25))
+        && (!('rpe' in data) || (data.rpe is number && data.rpe >= 1 && data.rpe <= 10))
+        && data.waterMl is number && data.waterMl >= 0 && data.waterMl <= 10000
+        && data.waterGoalMl is number && data.waterGoalMl >= 1000 && data.waterGoalMl <= 6000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPatientAccessPass(data) {
+      return data.keys().hasAll(['patientId', 'kinesiologistId', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['patientId', 'kinesiologistId', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.patientId)
+        && isValidId(data.kinesiologistId)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPatientLink(data) {
+      return data.keys().hasAll(['uid', 'patientId', 'kinesiologistId', 'passKey', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'patientId', 'kinesiologistId', 'passKey', 'createdAt'])
+        && isValidId(data.uid) && data.uid == request.auth.uid
+        && isValidId(data.patientId)
+        && isValidId(data.kinesiologistId)
+        && isValidPassKey(data.passKey)
+        && data.createdAt is timestamp;
+    }
+
     // --- Admin Registry (Read-only for self, no client writes) ---
     match /admins/{adminId} {
       allow get: if isVerified() && isValidId(adminId) && request.auth.uid == adminId;
       allow list, create, update, delete: if false;
+    }
+
+    // --- Zero-PII Patient Access Passes (Keyed by SHA-256 of RUT:accessCode) ---
+    match /patientAccessPasses/{passKey} {
+      allow get: if isSignedIn() && isValidPassKey(passKey);
+
+      allow list: if isVerified() && (
+        resource.data.kinesiologistId == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isVerified()
+        && isValidPassKey(passKey)
+        && isValidPatientAccessPass(incoming())
+        && incoming().kinesiologistId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/patients/$(incoming().patientId))
+        && (isPatientOwner(getPatientDoc(incoming().patientId).data) || isAdmin());
+
+      allow update: if isVerified()
+        && isValidPassKey(passKey)
+        && isValidPatientAccessPass(incoming())
+        && incoming().kinesiologistId == existing().kinesiologistId
+        && incoming().patientId == existing().patientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().kinesiologistId == request.auth.uid || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt']);
+
+      allow delete: if isVerified()
+        && isValidPassKey(passKey)
+        && (existing().kinesiologistId == request.auth.uid || isAdmin());
+    }
+
+    // --- Patient Persistent Device Links (Anonymous or Google UID -> Patient Dossier) ---
+    match /patientLinks/{linkUid} {
+      allow get: if isSignedIn()
+        && isValidId(linkUid)
+        && (request.auth.uid == linkUid || isAdmin());
+
+      allow list: if isVerified() && (
+        resource.data.kinesiologistId == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isSignedIn()
+        && isValidId(linkUid)
+        && request.auth.uid == linkUid
+        && isValidPatientLink(incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/patientAccessPasses/$(incoming().passKey))
+        && get(/databases/$(database)/documents/patientAccessPasses/$(incoming().passKey)).data.active == true
+        && get(/databases/$(database)/documents/patientAccessPasses/$(incoming().passKey)).data.patientId == incoming().patientId
+        && get(/databases/$(database)/documents/patientAccessPasses/$(incoming().passKey)).data.kinesiologistId == incoming().kinesiologistId;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn()
+        && isValidId(linkUid)
+        && (
+          request.auth.uid == linkUid ||
+          (isVerified() && (existing().kinesiologistId == request.auth.uid || isAdmin()))
+        );
     }
 
     // --- User Profiles (Strict PII Isolation) ---
@@ -449,17 +698,19 @@ service cloud.firestore {
 
     // --- Scheduled Clinical Appointments ---
     match /appointments/{appointmentId} {
-      allow get: if isVerified()
+      allow get: if isSignedIn()
         && isValidId(appointmentId)
         && (
-          existing().kinesiologistId == request.auth.uid ||
-          (existing().patientEmail is string && existing().patientEmail.size() > 0 && existing().patientEmail == request.auth.token.email) ||
+          (isVerified() && existing().kinesiologistId == request.auth.uid) ||
+          (isVerified() && existing().patientEmail is string && existing().patientEmail.size() > 0 && existing().patientEmail == request.auth.token.email) ||
+          hasValidPatientLink(existing().patientId) ||
           isAdmin()
         );
 
-      allow list: if isVerified() && (
-        resource.data.kinesiologistId == request.auth.uid ||
-        resource.data.patientEmail == request.auth.token.email ||
+      allow list: if isSignedIn() && (
+        (isVerified() && resource.data.kinesiologistId == request.auth.uid) ||
+        (isVerified() && resource.data.patientEmail is string && resource.data.patientEmail.size() > 0 && resource.data.patientEmail == request.auth.token.email) ||
+        hasValidPatientLink(resource.data.patientId) ||
         isAdmin()
       );
 
@@ -492,9 +743,9 @@ service cloud.firestore {
 
     // --- Master Patient Collection ---
     match /patients/{patientId} {
-      allow get: if isVerified()
+      allow get: if isSignedIn()
         && isValidId(patientId)
-        && (isPatientOwner(existing()) || isLinkedPatient(existing()) || isAdmin());
+        && (isPatientOwner(existing()) || isLinkedPatient(patientId, existing()) || isAdmin());
 
       allow list: if isVerified() && (
         resource.data.kinesiologistId == request.auth.uid ||
@@ -530,7 +781,7 @@ service cloud.firestore {
           ) ||
           // Action 2: Linked patient binding their own UID once
           (
-            isLinkedPatient(existing())
+            isLinkedPatient(patientId, existing())
             && (!('patientUid' in existing()) || existing().patientUid == '' || existing().patientUid == request.auth.uid)
             && incoming().patientUid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly(['patientUid', 'updatedAt'])
@@ -543,22 +794,22 @@ service cloud.firestore {
 
       // --- Subcollection: Prescribed Exercises (Master Gate) ---
       match /exercises/{exerciseId} {
-        allow get: if isVerified()
+        allow get: if isSignedIn()
           && isValidId(patientId)
           && isValidId(exerciseId)
           && (
             isAdmin() ||
             isPatientOwner(getPatientDoc(patientId).data) ||
-            isLinkedPatient(getPatientDoc(patientId).data)
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
           );
 
-        allow list: if isVerified()
+        allow list: if isSignedIn()
           && isValidId(patientId)
           && resource.data.patientId == patientId
           && (
             isAdmin() ||
             isPatientOwner(getPatientDoc(patientId).data) ||
-            isLinkedPatient(getPatientDoc(patientId).data)
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
           );
 
         allow create: if isVerified()
@@ -593,22 +844,22 @@ service cloud.firestore {
 
       // --- Subcollection: Clinical Evolutions (Master Gate) ---
       match /evolutions/{evolutionId} {
-        allow get: if isVerified()
+        allow get: if isSignedIn()
           && isValidId(patientId)
           && isValidId(evolutionId)
           && (
             isAdmin() ||
             isPatientOwner(getPatientDoc(patientId).data) ||
-            isLinkedPatient(getPatientDoc(patientId).data)
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
           );
 
-        allow list: if isVerified()
+        allow list: if isSignedIn()
           && isValidId(patientId)
           && resource.data.patientId == patientId
           && (
             isAdmin() ||
             isPatientOwner(getPatientDoc(patientId).data) ||
-            isLinkedPatient(getPatientDoc(patientId).data)
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
           );
 
         allow create: if isVerified()
@@ -629,7 +880,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && (isPatientOwner(getPatientDoc(patientId).data) || isAdmin())
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'date', 'sessionNumber', 'modality', 'painEva',
+            'date', 'sessionNumber', 'modality', 'workDurationMinutes', 'painEva',
             'therapiesUsed', 'exercisesPerformed',
             'mobilityNotes', 'treatmentPerformed', 'nextPlan'
           ]);
@@ -642,22 +893,22 @@ service cloud.firestore {
 
       // --- Subcollection: Clinical Evaluations (Master Gate) ---
       match /evaluations/{evaluationId} {
-        allow get: if isVerified()
+        allow get: if isSignedIn()
           && isValidId(patientId)
           && isValidId(evaluationId)
           && (
             isAdmin() ||
             isPatientOwner(getPatientDoc(patientId).data) ||
-            isLinkedPatient(getPatientDoc(patientId).data)
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
           );
 
-        allow list: if isVerified()
+        allow list: if isSignedIn()
           && isValidId(patientId)
           && resource.data.patientId == patientId
           && (
             isAdmin() ||
             isPatientOwner(getPatientDoc(patientId).data) ||
-            isLinkedPatient(getPatientDoc(patientId).data)
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
           );
 
         allow create: if isVerified()
@@ -693,22 +944,22 @@ service cloud.firestore {
 
       // --- Subcollection: Body Composition Records (Xiaomi Scale, Master Gate) ---
       match /bodyCompositions/{recordId} {
-        allow get: if isVerified()
+        allow get: if isSignedIn()
           && isValidId(patientId)
           && isValidId(recordId)
           && (
             isAdmin() ||
             isPatientOwner(getPatientDoc(patientId).data) ||
-            isLinkedPatient(getPatientDoc(patientId).data)
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
           );
 
-        allow list: if isVerified()
+        allow list: if isSignedIn()
           && isValidId(patientId)
           && resource.data.patientId == patientId
           && (
             isAdmin() ||
             isPatientOwner(getPatientDoc(patientId).data) ||
-            isLinkedPatient(getPatientDoc(patientId).data)
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
           );
 
         allow create: if isVerified()
@@ -742,27 +993,82 @@ service cloud.firestore {
           && (isPatientOwner(getPatientDoc(patientId).data) || isAdmin());
       }
 
-      // --- Subcollection: Patient Workout Logs (Master Gate) ---
-      match /workoutLogs/{logId} {
-        allow get: if isVerified()
+      // --- Subcollection: Jump Assessments (16 Bipodal & Unipodal protocols + MP4 video, Master Gate) ---
+      match /jumpAssessments/{recordId} {
+        allow get: if isSignedIn()
           && isValidId(patientId)
-          && isValidId(logId)
+          && isValidId(recordId)
           && (
             isAdmin() ||
             isPatientOwner(getPatientDoc(patientId).data) ||
-            isLinkedPatient(getPatientDoc(patientId).data)
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
           );
 
-        allow list: if isVerified()
+        allow list: if isSignedIn()
           && isValidId(patientId)
           && resource.data.patientId == patientId
           && (
             isAdmin() ||
             isPatientOwner(getPatientDoc(patientId).data) ||
-            isLinkedPatient(getPatientDoc(patientId).data)
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
           );
 
         allow create: if isVerified()
+          && isValidId(patientId)
+          && isValidId(recordId)
+          && isValidJumpAssessment(incoming(), patientId)
+          && incoming().kinesiologistId == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/patients/$(patientId))
+          && (isPatientOwner(getPatientDoc(patientId).data) || isAdmin());
+
+        allow update: if isVerified()
+          && isValidId(patientId)
+          && isValidId(recordId)
+          && isValidJumpAssessment(incoming(), patientId)
+          && incoming().patientId == existing().patientId
+          && incoming().kinesiologistId == existing().kinesiologistId
+          && incoming().createdAt == existing().createdAt
+          && (isPatientOwner(getPatientDoc(patientId).data) || isAdmin())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'date', 'protocols',
+            'cmjStandardCm', 'cmjStandardFlightMs',
+            'abalakovCm', 'abalakovFlightMs',
+            'slCmjLeftCm', 'slCmjLeftFlightMs',
+            'slCmjRightCm', 'slCmjRightFlightMs',
+            'rjJump1Cm', 'rjJump1FlightMs',
+            'rjJump2Cm', 'rjJump2FlightMs',
+            'rjJump3Cm', 'rjJump3FlightMs',
+            'rjAvgContactTimeMs', 'notes'
+          ]);
+
+        allow delete: if isVerified()
+          && isValidId(patientId)
+          && isValidId(recordId)
+          && (isPatientOwner(getPatientDoc(patientId).data) || isAdmin());
+      }
+
+      // --- Subcollection: Patient Workout Logs (Master Gate) ---
+      match /workoutLogs/{logId} {
+        allow get: if isSignedIn()
+          && isValidId(patientId)
+          && isValidId(logId)
+          && (
+            isAdmin() ||
+            isPatientOwner(getPatientDoc(patientId).data) ||
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
+          );
+
+        allow list: if isSignedIn()
+          && isValidId(patientId)
+          && resource.data.patientId == patientId
+          && (
+            isAdmin() ||
+            isPatientOwner(getPatientDoc(patientId).data) ||
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
+          );
+
+        allow create: if isSignedIn()
           && isValidId(patientId)
           && isValidId(logId)
           && isValidWorkoutLog(incoming(), patientId)
@@ -771,7 +1077,7 @@ service cloud.firestore {
           && (
             isAdmin() ||
             isPatientOwner(getPatientDoc(patientId).data) ||
-            isLinkedPatient(getPatientDoc(patientId).data)
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
           );
 
         allow update: if false;
@@ -784,25 +1090,25 @@ service cloud.firestore {
 
       // --- Subcollection: Daily Reminders (Master Gate) ---
       match /reminders/{reminderId} {
-        allow get: if isVerified()
+        allow get: if isSignedIn()
           && isValidId(patientId)
           && isValidId(reminderId)
           && (
             isAdmin() ||
             isPatientOwner(getPatientDoc(patientId).data) ||
-            isLinkedPatient(getPatientDoc(patientId).data)
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
           );
 
-        allow list: if isVerified()
+        allow list: if isSignedIn()
           && isValidId(patientId)
           && resource.data.patientId == patientId
           && (
             isAdmin() ||
             isPatientOwner(getPatientDoc(patientId).data) ||
-            isLinkedPatient(getPatientDoc(patientId).data)
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
           );
 
-        allow create: if isVerified()
+        allow create: if isSignedIn()
           && isValidId(patientId)
           && isValidId(reminderId)
           && isValidReminder(incoming(), patientId)
@@ -813,10 +1119,10 @@ service cloud.firestore {
           && (
             isAdmin() ||
             isPatientOwner(getPatientDoc(patientId).data) ||
-            isLinkedPatient(getPatientDoc(patientId).data)
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
           );
 
-        allow update: if isVerified()
+        allow update: if isSignedIn()
           && isValidId(patientId)
           && isValidId(reminderId)
           && isValidReminder(incoming(), patientId)
@@ -832,21 +1138,88 @@ service cloud.firestore {
               ])
             ) ||
             (
-              isLinkedPatient(getPatientDoc(patientId).data)
+              isLinkedPatient(patientId, getPatientDoc(patientId).data)
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'time', 'days', 'enabled', 'updatedAt'
               ])
             )
           );
 
-        allow delete: if isVerified()
+        allow delete: if isSignedIn()
           && isValidId(patientId)
           && isValidId(reminderId)
           && (
             isAdmin() ||
             isPatientOwner(getPatientDoc(patientId).data) ||
-            (isLinkedPatient(getPatientDoc(patientId).data) && existing().createdByUid == request.auth.uid)
+            (isLinkedPatient(patientId, getPatientDoc(patientId).data) && existing().createdByUid == request.auth.uid)
           );
+      }
+
+      // --- Subcollection: Daily Readiness Check-Ins (Wellness, RPE & Hydration, Master Gate) ---
+      match /dailyCheckIns/{checkInId} {
+        allow get: if isSignedIn()
+          && isValidId(patientId)
+          && isValidId(checkInId)
+          && (
+            isAdmin() ||
+            isPatientOwner(getPatientDoc(patientId).data) ||
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
+          );
+
+        allow list: if isSignedIn()
+          && isValidId(patientId)
+          && resource.data.patientId == patientId
+          && (
+            isAdmin() ||
+            isPatientOwner(getPatientDoc(patientId).data) ||
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
+          );
+
+        allow create: if isSignedIn()
+          && isValidId(patientId)
+          && isValidId(checkInId)
+          && isValidDailyCheckIn(incoming(), patientId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/patients/$(patientId))
+          && (
+            isAdmin() ||
+            isPatientOwner(getPatientDoc(patientId).data) ||
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
+          );
+
+        allow update: if isSignedIn()
+          && isValidId(patientId)
+          && isValidId(checkInId)
+          && isValidDailyCheckIn(incoming(), patientId)
+          && incoming().patientId == existing().patientId
+          && incoming().date == existing().date
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (!('wellness' in existing()) || (
+            'wellness' in incoming()
+            && incoming().wellness == existing().wellness
+            && 'wellnessTotal' in incoming()
+            && incoming().wellnessTotal == existing().wellnessTotal
+          ))
+          && (!('rpe' in existing()) || (
+            'rpe' in incoming()
+            && incoming().rpe == existing().rpe
+          ))
+          && (
+            isAdmin() ||
+            isPatientOwner(getPatientDoc(patientId).data) ||
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
+          )
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'authorUid', 'wellness', 'wellnessTotal', 'rpe',
+            'waterMl', 'waterGoalMl', 'updatedAt'
+          ]);
+
+        allow delete: if isVerified()
+          && isValidId(patientId)
+          && isValidId(checkInId)
+          && (isPatientOwner(getPatientDoc(patientId).data) || isAdmin());
       }
     }
   }

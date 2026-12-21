@@ -1,12 +1,26 @@
 import React, { useId, useState } from 'react';
-import type { PatientSex, SelectableZoneId } from '../../types/clinical';
-import { SELECTABLE_ZONES } from '../../utils/clinicalMath';
+import { Droplets, Flame } from 'lucide-react';
+import type { DailyCheckIn, PatientSex, SelectableZoneId } from '../../types/clinical';
+import {
+  DEFAULT_WATER_GOAL_ML,
+  SELECTABLE_ZONES,
+  describeHydrationStatus,
+  describeRpeLevel,
+  describeWellnessStatus,
+  formatLitersEs,
+  getSelectableZoneLabel,
+  type SessionInternalLoadSummary,
+} from '../../utils/clinicalMath';
+import { BrandLogo } from '../BrandLogo';
 
 interface HighlightSpot {
   cx: number;
   cy: number;
   rx: number;
   ry: number;
+  hitRx: number;
+  hitRy: number;
+  rotateDeg?: number;
   dotR?: number;
 }
 
@@ -106,44 +120,130 @@ const FEMALE_BODY_PATH = [
 
 function getSelectableZoneSpot(zoneId: SelectableZoneId, sex: PatientSex): HighlightSpot {
   const isMale = sex === 'Hombre';
-  const shoulderX = isMale ? 54 : 61;
+  const shoulderX = isMale ? 53 : 60;
+  const upperArmX = isMale ? 46 : 53;
   const elbowX = isMale ? 41 : 48;
-  const wristX = isMale ? 33 : 41;
-  const hipX = isMale ? 70 : 68;
-  const kneeX = isMale ? 72 : 73;
-  const ankleX = isMale ? 72 : 73;
+  const forearmX = isMale ? 36 : 43;
+  const wristX = isMale ? 32 : 40;
+  const handX = isMale ? 30 : 38;
+  const hipX = isMale ? 71 : 70;
+  const thighX = 73;
+  const kneeX = 72.5;
+  const calfX = isMale ? 72 : 73;
+  const ankleX = isMale ? 72.5 : 74;
+  const footX = isMale ? 69 : 71;
 
   switch (zoneId) {
+    case 'cabeza':
+      return { cx: 90, cy: 29, rx: 13.5, ry: 15.5, hitRx: 14, hitRy: 15, dotR: 3.2 };
     case 'cervical':
-      return { cx: 90, cy: 55, rx: 17, ry: 14 };
-    case 'hombro-der':
-      return { cx: shoulderX, cy: 76, rx: 19, ry: 17 };
-    case 'hombro-izq':
-      return { cx: 180 - shoulderX, cy: 76, rx: 19, ry: 17 };
+      return { cx: 90, cy: 53, rx: 13.5, ry: 8.5, hitRx: 14, hitRy: 8, dotR: 2.8 };
     case 'espalda-alta':
-      return { cx: 90, cy: 96, rx: 28, ry: 19 };
+      return { cx: 90, cy: 94, rx: 28, ry: 22, hitRx: 25, hitRy: 21, dotR: 3.4 };
     case 'lumbar':
-      return { cx: 90, cy: 140, rx: 28, ry: 19 };
+      return { cx: 90, cy: 140, rx: 25, ry: 17, hitRx: 24, hitRy: 16.5, dotR: 3.4 };
+    case 'hombro-der':
+      return { cx: shoulderX, cy: 75, rx: 13, ry: 12, hitRx: 11.5, hitRy: 11, dotR: 3 };
+    case 'hombro-izq':
+      return { cx: 180 - shoulderX, cy: 75, rx: 13, ry: 12, hitRx: 11.5, hitRy: 11, dotR: 3 };
+    case 'brazo-der':
+      return {
+        cx: upperArmX,
+        cy: 105,
+        rx: 9.5,
+        ry: 15,
+        hitRx: 9.5,
+        hitRy: 13.5,
+        rotateDeg: 11,
+        dotR: 2.8,
+      };
+    case 'brazo-izq':
+      return {
+        cx: 180 - upperArmX,
+        cy: 105,
+        rx: 9.5,
+        ry: 15,
+        hitRx: 9.5,
+        hitRy: 13.5,
+        rotateDeg: -11,
+        dotR: 2.8,
+      };
     case 'codo-der':
-      return { cx: elbowX, cy: 134, rx: 14, ry: 14 };
+      return { cx: elbowX, cy: 132, rx: 9, ry: 9, hitRx: 9.5, hitRy: 8.5, dotR: 2.8 };
     case 'codo-izq':
-      return { cx: 180 - elbowX, cy: 134, rx: 14, ry: 14 };
+      return { cx: 180 - elbowX, cy: 132, rx: 9, ry: 9, hitRx: 9.5, hitRy: 8.5, dotR: 2.8 };
+    case 'antebrazo-der':
+      return {
+        cx: forearmX,
+        cy: 155,
+        rx: 8,
+        ry: 12.5,
+        hitRx: 9,
+        hitRy: 11.5,
+        rotateDeg: 13,
+        dotR: 2.6,
+      };
+    case 'antebrazo-izq':
+      return {
+        cx: 180 - forearmX,
+        cy: 155,
+        rx: 8,
+        ry: 12.5,
+        hitRx: 9,
+        hitRy: 11.5,
+        rotateDeg: -13,
+        dotR: 2.6,
+      };
     case 'muneca-der':
-      return { cx: wristX, cy: 178, rx: 13, ry: 13 };
+      return { cx: wristX, cy: 175, rx: 7.5, ry: 6.5, hitRx: 8.5, hitRy: 6.2, dotR: 2.5 };
     case 'muneca-izq':
-      return { cx: 180 - wristX, cy: 178, rx: 13, ry: 13 };
+      return { cx: 180 - wristX, cy: 175, rx: 7.5, ry: 6.5, hitRx: 8.5, hitRy: 6.2, dotR: 2.5 };
+    case 'mano-der':
+      return { cx: handX, cy: 191, rx: 8, ry: 9.5, hitRx: 9.5, hitRy: 9, dotR: 2.6 };
+    case 'mano-izq':
+      return { cx: 180 - handX, cy: 191, rx: 8, ry: 9.5, hitRx: 9.5, hitRy: 9, dotR: 2.6 };
     case 'cadera-der':
-      return { cx: hipX, cy: 172, rx: 17, ry: 17 };
+      return { cx: hipX, cy: 170, rx: 14.5, ry: 13, hitRx: 14, hitRy: 12.5, dotR: 3.2 };
     case 'cadera-izq':
-      return { cx: 180 - hipX, cy: 172, rx: 17, ry: 17 };
+      return { cx: 180 - hipX, cy: 170, rx: 14.5, ry: 13, hitRx: 14, hitRy: 12.5, dotR: 3.2 };
+    case 'muslo-der':
+      return {
+        cx: thighX,
+        cy: 208,
+        rx: 13.5,
+        ry: 21,
+        hitRx: 13.5,
+        hitRy: 19.5,
+        rotateDeg: -4,
+        dotR: 3.2,
+      };
+    case 'muslo-izq':
+      return {
+        cx: 180 - thighX,
+        cy: 208,
+        rx: 13.5,
+        ry: 21,
+        hitRx: 13.5,
+        hitRy: 19.5,
+        rotateDeg: 4,
+        dotR: 3.2,
+      };
     case 'rodilla-der':
-      return { cx: kneeX, cy: 243, rx: 17, ry: 19 };
+      return { cx: kneeX, cy: 243, rx: 11.5, ry: 11.5, hitRx: 12, hitRy: 11, dotR: 3 };
     case 'rodilla-izq':
-      return { cx: 180 - kneeX, cy: 243, rx: 17, ry: 19 };
+      return { cx: 180 - kneeX, cy: 243, rx: 11.5, ry: 11.5, hitRx: 12, hitRy: 11, dotR: 3 };
+    case 'pantorrilla-der':
+      return { cx: calfX, cy: 276, rx: 11, ry: 19, hitRx: 11.5, hitRy: 18, dotR: 3 };
+    case 'pantorrilla-izq':
+      return { cx: 180 - calfX, cy: 276, rx: 11, ry: 19, hitRx: 11.5, hitRy: 18, dotR: 3 };
     case 'tobillo-der':
-      return { cx: ankleX, cy: 308, rx: 15, ry: 16 };
+      return { cx: ankleX, cy: 305, rx: 9, ry: 7.5, hitRx: 10, hitRy: 7.2, dotR: 2.6 };
     case 'tobillo-izq':
-      return { cx: 180 - ankleX, cy: 308, rx: 15, ry: 16 };
+      return { cx: 180 - ankleX, cy: 305, rx: 9, ry: 7.5, hitRx: 10, hitRy: 7.2, dotR: 2.6 };
+    case 'pie-der':
+      return { cx: footX, cy: 322, rx: 12, ry: 7, hitRx: 12.5, hitRy: 8, dotR: 2.6 };
+    case 'pie-izq':
+      return { cx: 180 - footX, cy: 322, rx: 12, ry: 7, hitRx: 12.5, hitRy: 8, dotR: 2.6 };
   }
 }
 
@@ -240,52 +340,81 @@ function BodySilhouetteFigure({
       <g clipPath={`url(#${clipId})`} pointerEvents="none">
         {activeZones.map((zoneId) => {
           const spot = getSelectableZoneSpot(zoneId, sex);
+          const transform = spot.rotateDeg
+            ? `rotate(${spot.rotateDeg} ${spot.cx} ${spot.cy})`
+            : undefined;
           return (
             <ellipse
               key={`glow-${zoneId}`}
               cx={spot.cx}
               cy={spot.cy}
-              rx={spot.rx * 1.45}
-              ry={spot.ry * 1.45}
+              rx={spot.rx * 1.38}
+              ry={spot.ry * 1.38}
+              transform={transform}
               fill={`url(#${glowId})`}
             />
           );
         })}
+
+        {/* Hover preview illumination clipped cleanly inside the body contour */}
+        {interactive && hoveredZone && !activeSet.has(hoveredZone) && (() => {
+          const spot = getSelectableZoneSpot(hoveredZone, sex);
+          const transform = spot.rotateDeg
+            ? `rotate(${spot.rotateDeg} ${spot.cx} ${spot.cy})`
+            : undefined;
+          return (
+            <ellipse
+              cx={spot.cx}
+              cy={spot.cy}
+              rx={spot.rx * 1.15}
+              ry={spot.ry * 1.15}
+              transform={transform}
+              fill="rgba(94,234,212,0.28)"
+            />
+          );
+        })()}
       </g>
 
       {/* Read-Only Active Markers (Patient App) */}
       {!interactive &&
         activeZones.map((zoneId) => {
           const spot = getSelectableZoneSpot(zoneId, sex);
+          const transform = spot.rotateDeg
+            ? `rotate(${spot.rotateDeg} ${spot.cx} ${spot.cy})`
+            : undefined;
           return (
             <g key={`marker-${zoneId}`} pointerEvents="none">
               <ellipse
                 cx={spot.cx}
                 cy={spot.cy}
-                rx={spot.rx * 0.72}
-                ry={spot.ry * 0.72}
-                fill="rgba(45,212,191,0.18)"
+                rx={spot.rx * 0.78}
+                ry={spot.ry * 0.78}
+                transform={transform}
+                fill="rgba(45,212,191,0.2)"
                 stroke="#2DD4BF"
-                strokeWidth="1.4"
+                strokeWidth="1.35"
               />
               <circle
                 cx={spot.cx}
                 cy={spot.cy}
-                r={spot.dotR ?? 4}
+                r={spot.dotR ?? 3}
                 fill="#CCFBF1"
                 stroke="#0F766E"
-                strokeWidth="1.5"
+                strokeWidth="1.4"
               />
             </g>
           );
         })}
 
-      {/* Interactive Selectable Hotspots (Kinesiologist Dossier) */}
+      {/* Interactive Selectable Full-Body Regions (Kinesiologist Dossier & Registration) */}
       {interactive &&
         SELECTABLE_ZONES.map((zone) => {
           const spot = getSelectableZoneSpot(zone.id, sex);
           const isActive = activeSet.has(zone.id);
           const isHovered = hoveredZone === zone.id;
+          const transform = spot.rotateDeg
+            ? `rotate(${spot.rotateDeg} ${spot.cx} ${spot.cy})`
+            : undefined;
 
           return (
             <g
@@ -309,46 +438,63 @@ function BodySilhouetteFigure({
               onBlur={() => onHoverZone?.(null)}
               className="cursor-pointer focus:outline-none"
             >
-              {/* Generous invisible hit area for accurate click & touch */}
-              <circle cx={spot.cx} cy={spot.cy} r="11.5" fill="transparent" />
+              <title>{zone.label}</title>
+
+              {/* Anatomically shaped non-overlapping hit area */}
+              <ellipse
+                cx={spot.cx}
+                cy={spot.cy}
+                rx={spot.hitRx}
+                ry={spot.hitRy}
+                transform={transform}
+                fill="transparent"
+              />
 
               {isActive ? (
                 <>
                   <ellipse
                     cx={spot.cx}
                     cy={spot.cy}
-                    rx={spot.rx * 0.72}
-                    ry={spot.ry * 0.72}
-                    fill={isHovered ? 'rgba(94,234,212,0.28)' : 'rgba(45,212,191,0.18)'}
+                    rx={spot.rx * 0.78}
+                    ry={spot.ry * 0.78}
+                    transform={transform}
+                    fill={isHovered ? 'rgba(94,234,212,0.32)' : 'rgba(45,212,191,0.2)'}
                     stroke={isHovered ? '#99F6E4' : '#2DD4BF'}
-                    strokeWidth={isHovered ? '1.8' : '1.4'}
+                    strokeWidth={isHovered ? '1.7' : '1.35'}
                   />
                   <circle
                     cx={spot.cx}
                     cy={spot.cy}
-                    r={spot.dotR ?? 4}
+                    r={spot.dotR ?? 3}
                     fill="#CCFBF1"
                     stroke="#0F766E"
-                    strokeWidth="1.5"
+                    strokeWidth="1.4"
                   />
+                </>
+              ) : isHovered ? (
+                <>
+                  <ellipse
+                    cx={spot.cx}
+                    cy={spot.cy}
+                    rx={spot.rx * 0.76}
+                    ry={spot.ry * 0.76}
+                    transform={transform}
+                    fill="rgba(45,212,191,0.18)"
+                    stroke="#5EEAD4"
+                    strokeWidth="1.35"
+                    strokeDasharray="2.5 2"
+                  />
+                  <circle cx={spot.cx} cy={spot.cy} r="2.6" fill="#CCFBF1" />
                 </>
               ) : (
-                <>
-                  <circle
-                    cx={spot.cx}
-                    cy={spot.cy}
-                    r={isHovered ? 8.5 : 6.5}
-                    fill={isHovered ? 'rgba(45,212,191,0.22)' : 'rgba(255,255,255,0.08)'}
-                    stroke={isHovered ? '#5EEAD4' : 'rgba(255,255,255,0.34)'}
-                    strokeWidth={isHovered ? '1.5' : '1.1'}
-                  />
-                  <circle
-                    cx={spot.cx}
-                    cy={spot.cy}
-                    r="2.4"
-                    fill={isHovered ? '#CCFBF1' : 'rgba(255,255,255,0.58)'}
-                  />
-                </>
+                <circle
+                  cx={spot.cx}
+                  cy={spot.cy}
+                  r="2.1"
+                  fill="rgba(255,255,255,0.42)"
+                  stroke="rgba(24,24,27,0.45)"
+                  strokeWidth="0.7"
+                />
               )}
             </g>
           );
@@ -385,6 +531,9 @@ interface BodySilhouetteCardProps {
   zoneIds: SelectableZoneId[];
   medicalDiagnosis?: string;
   kinesicDiagnosis: string;
+  todayCheckIn?: DailyCheckIn | null;
+  waterGoalMl?: number;
+  latestInternalLoad?: SessionInternalLoadSummary | null;
 }
 
 export function BodySilhouetteCard({
@@ -393,6 +542,9 @@ export function BodySilhouetteCard({
   zoneIds,
   medicalDiagnosis,
   kinesicDiagnosis,
+  todayCheckIn = null,
+  waterGoalMl = DEFAULT_WATER_GOAL_ML,
+  latestInternalLoad = null,
 }: BodySilhouetteCardProps) {
   const ariaSummary =
     zoneIds.length > 0
@@ -402,42 +554,215 @@ export function BodySilhouetteCard({
   const cleanMedical = medicalDiagnosis?.trim() ?? '';
   const cleanKinesic = kinesicDiagnosis.trim();
 
+  const wellnessTotal = todayCheckIn?.wellnessTotal;
+  const wellnessStatus =
+    typeof wellnessTotal === 'number' ? describeWellnessStatus(wellnessTotal) : null;
+  const rpeValue = todayCheckIn?.rpe;
+  const rpeMeta = typeof rpeValue === 'number' ? describeRpeLevel(rpeValue) : null;
+
+  const waterMl = todayCheckIn?.waterMl ?? 0;
+  const effectiveGoalMl = todayCheckIn?.waterGoalMl ?? waterGoalMl;
+  const hydration = describeHydrationStatus(waterMl, effectiveGoalMl);
+
+  const wellnessColorClass =
+    wellnessStatus?.tone === 'emerald'
+      ? 'text-emerald-300'
+      : wellnessStatus?.tone === 'amber'
+        ? 'text-amber-300'
+        : 'text-rose-300';
+
+  const rpeColorClass =
+    rpeMeta?.tone === 'sky'
+      ? 'text-sky-300'
+      : rpeMeta?.tone === 'teal'
+        ? 'text-teal-300'
+        : rpeMeta?.tone === 'amber'
+          ? 'text-amber-300'
+          : 'text-rose-300';
+
+  const hydrationSignalText =
+    hydration.tone === 'emerald'
+      ? 'text-emerald-300'
+      : hydration.tone === 'sky'
+        ? 'text-sky-300'
+        : 'text-amber-300';
+
+  const hydrationDotClass =
+    hydration.tone === 'emerald'
+      ? 'bg-emerald-400'
+      : hydration.tone === 'sky'
+        ? 'bg-sky-400'
+        : 'bg-amber-400';
+
+  const hydrationBarClass =
+    hydration.tone === 'emerald'
+      ? 'bg-emerald-400'
+      : hydration.tone === 'sky'
+        ? 'bg-sky-400'
+        : 'bg-amber-400';
+
   return (
     <div
       data-testid="patient-silhouette-hero"
       data-sex={sex}
       data-zones={zoneIds.join(',')}
-      className="bg-[#18181B] text-white rounded-2xl p-5 flex flex-col justify-between gap-4 h-full"
+      className="bg-[#18181B] text-white rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 h-full"
     >
-      {/* Clean Greeting Only */}
-      <div>
-        <h1 className="font-display text-2xl font-bold tracking-tight text-white">
+      {/* Clean Greeting + Delicate Dark-Surface Brand Crest */}
+      <div className="flex items-center justify-between gap-2.5">
+        <h1 className="font-display text-xl font-bold tracking-tight text-white">
           Hola, {firstName}
         </h1>
+        <BrandLogo
+          variant="dark"
+          size="xs"
+          showWordmark={false}
+          className="opacity-75"
+        />
       </div>
 
-      {/* Centered Anatomical Silhouette with Illuminated Area(s) */}
-      <div className="relative flex flex-col items-center justify-center flex-1">
-        <div className="relative w-[116px] sm:w-[130px] lg:w-[144px] aspect-[180/340] max-h-[218px] lg:max-h-[268px] flex items-center justify-center">
-          <BodySilhouetteFigure
-            sex={sex}
-            activeZones={zoneIds}
-            ariaLabel={ariaSummary}
+      {/* Main Middle Split: Stacked Tests on the Left + Larger Anatomical Silhouette on the Right */}
+      <div
+        data-testid="hero-daily-parameters"
+        className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 flex-1 py-0.5"
+      >
+        {/* Left: Test Wellness & Perceived Effort (RPE) stacked */}
+        <div className="flex flex-col gap-2 min-w-0">
+          {/* Test Wellness Parameter */}
+          <div
+            data-testid="hero-wellness-param"
+            className="rounded-xl bg-white/[0.06] border border-white/10 px-3 py-2.5 min-w-0"
+          >
+            <p className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
+              Test Wellness
+            </p>
+            {typeof wellnessTotal === 'number' && wellnessStatus ? (
+              <div className="mt-1">
+                <p className="font-mono tabular-nums text-lg font-bold text-white leading-tight">
+                  {wellnessTotal}
+                  <span className="text-[11px] font-normal text-slate-400">/25</span>
+                </p>
+                <p className={`text-[11px] font-semibold mt-0.5 truncate ${wellnessColorClass}`}>
+                  {wellnessStatus.label}
+                </p>
+              </div>
+            ) : (
+              <div className="mt-1">
+                <p className="text-xs font-semibold text-slate-300">Pendiente</p>
+                <p className="text-[10.5px] text-slate-400 mt-0.5">En Mi Rutina</p>
+              </div>
+            )}
+          </div>
+
+          {/* Perceived Effort (RPE) + Session Internal Load Parameter */}
+          <div
+            data-testid="hero-rpe-param"
+            className="rounded-xl bg-white/[0.06] border border-white/10 px-3 py-2.5 min-w-0"
+          >
+            <p className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
+              Esfuerzo RPE
+            </p>
+            {typeof rpeValue === 'number' && rpeMeta ? (
+              <div className="mt-1">
+                <p className="font-mono tabular-nums text-lg font-bold text-white leading-tight">
+                  {rpeValue}
+                  <span className="text-[11px] font-normal text-slate-400">/10</span>
+                </p>
+                <p className={`text-[11px] font-semibold mt-0.5 truncate ${rpeColorClass}`}>
+                  {rpeMeta.label}
+                </p>
+              </div>
+            ) : (
+              <div className="mt-1">
+                <p className="text-xs font-semibold text-slate-300">Pendiente</p>
+                <p className="text-[10.5px] text-slate-400 mt-0.5">En Mi Rutina</p>
+              </div>
+            )}
+            {latestInternalLoad && (
+              <p
+                data-testid="hero-internal-load"
+                className="mt-1.5 pt-1.5 border-t border-white/10 inline-flex items-center gap-1 font-mono tabular-nums text-[10.5px] font-semibold text-amber-300 truncate max-w-full"
+                title={`Carga interna = RPE ${latestInternalLoad.rpe}/10 × ${latestInternalLoad.workDurationMinutes} min`}
+              >
+                <Flame className="w-3 h-3 shrink-0" />
+                <span>{latestInternalLoad.loadAu} UA</span>
+                <span className="text-slate-400 font-normal">
+                  ({latestInternalLoad.workDurationMinutes}m)
+                </span>
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* Right: Larger Prominent Anatomical Silhouette */}
+        <div className="flex items-center justify-center shrink-0">
+          <div className="relative w-[116px] sm:w-[126px] lg:w-[118px] xl:w-[126px] aspect-[180/340] max-h-[214px] sm:max-h-[232px] lg:max-h-[218px] xl:max-h-[232px] flex items-center justify-center">
+            <BodySilhouetteFigure
+              sex={sex}
+              activeZones={zoneIds}
+              ariaLabel={ariaSummary}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Below Tests + Silhouette: Compact Daily Hydration Bar + Signal */}
+      <div
+        data-testid="hero-hydration-param"
+        className="rounded-xl bg-white/[0.06] border border-white/10 px-3 py-2 space-y-1.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-200">
+            <Droplets className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+            Hidratación hoy
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span
+              data-testid="hero-hydration-amount"
+              className="font-mono tabular-nums text-[11px] text-white font-semibold"
+            >
+              {formatLitersEs(waterMl)}
+              <span className="text-slate-400 font-normal">/{formatLitersEs(effectiveGoalMl)}</span>
+            </span>
+            <span
+              data-testid="hero-hydration-signal"
+              className={`inline-flex items-center gap-1 text-[11px] font-semibold ${hydrationSignalText}`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${hydrationDotClass}`}
+                aria-hidden="true"
+              />
+              {hydration.label}
+            </span>
+          </div>
+        </div>
+
+        <div
+          className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden"
+          role="progressbar"
+          aria-label="Hidratación acumulada hoy"
+          aria-valuenow={hydration.percent}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <div
+            className={`h-full rounded-full transition-all duration-300 ${hydrationBarClass}`}
+            style={{ width: `${hydration.percent}%` }}
           />
         </div>
       </div>
 
-      {/* Medical & Kinesic Diagnoses Section */}
+      {/* Compact Medical & Kinesic Diagnoses Section */}
       {(cleanMedical.length > 0 || cleanKinesic.length > 0) && (
-        <div className="pt-3.5 border-t border-white/10 space-y-2.5">
+        <div className="pt-2.5 border-t border-white/10 space-y-1.5">
           {cleanMedical.length > 0 && (
             <div>
-              <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
+              <p className="text-[9.5px] font-medium uppercase tracking-wide text-slate-400">
                 Diagnóstico médico
               </p>
               <p
                 data-testid="patient-medical-diagnosis"
-                className="text-sm text-slate-100 leading-snug mt-0.5"
+                className="text-xs text-slate-100 leading-snug mt-0.5"
               >
                 {cleanMedical}
               </p>
@@ -446,12 +771,12 @@ export function BodySilhouetteCard({
 
           {cleanKinesic.length > 0 && (
             <div>
-              <p className="text-[11px] font-medium uppercase tracking-wide text-teal-300/90">
+              <p className="text-[9.5px] font-medium uppercase tracking-wide text-teal-300/90">
                 Diagnóstico kinésico
               </p>
               <p
                 data-testid="patient-kinesic-diagnosis"
-                className="text-sm text-white font-medium leading-snug mt-0.5"
+                className="text-xs text-white font-medium leading-snug mt-0.5"
               >
                 {cleanKinesic}
               </p>
@@ -484,6 +809,9 @@ export function InteractiveBodySilhouetteCard({
 }: InteractiveBodySilhouetteCardProps) {
   const [hoveredZone, setHoveredZone] = useState<SelectableZoneId | null>(null);
 
+  const hoveredLabel = hoveredZone ? getSelectableZoneLabel(hoveredZone) : null;
+  const activeLabels = activeZones.map(getSelectableZoneLabel);
+
   return (
     <div
       data-testid="kine-silhouette-selector"
@@ -495,13 +823,13 @@ export function InteractiveBodySilhouetteCard({
           : ''
       }`}
     >
-      {/* Left/Top: Compact Interactive Anatomical Silhouette (Illuminates without naming zones) */}
+      {/* Interactive Full-Body Anatomical Silhouette (28 selectable segments) */}
       <div
         className={`flex flex-col items-center justify-center shrink-0 ${
           compactHorizontalOnSmall ? 'sm:order-1 lg:order-2' : 'order-2'
         }`}
       >
-        <div className="relative w-[134px] sm:w-[138px] aspect-[180/340] max-h-[244px] flex items-center justify-center">
+        <div className="relative w-[150px] sm:w-[154px] aspect-[180/340] max-h-[282px] flex items-center justify-center">
           <BodySilhouetteFigure
             sex={sex}
             activeZones={activeZones}
@@ -509,16 +837,21 @@ export function InteractiveBodySilhouetteCard({
             hoveredZone={hoveredZone}
             onToggleZone={onToggleZone}
             onHoverZone={setHoveredZone}
-            ariaLabel="Selector interactivo de silueta anatómica. Toca uno o varios puntos para iluminarlos."
+            ariaLabel="Selector interactivo de silueta anatómica de cuerpo completo. Toca cualquier parte del cuerpo para iluminarla."
           />
         </div>
 
-        <p className="text-[11px] text-center mt-0.5 text-slate-400 leading-tight">
-          Toca los puntos para iluminar
+        <p
+          data-testid="silhouette-hover-label"
+          className={`text-[11px] text-center mt-1 leading-tight min-h-[16px] transition-colors ${
+            hoveredLabel ? 'text-teal-300 font-semibold' : 'text-slate-400'
+          }`}
+        >
+          {hoveredLabel ?? 'Toca cualquier parte del cuerpo'}
         </p>
       </div>
 
-      {/* Header + Sex Switcher + Optional Clear Action */}
+      {/* Header + Sex Switcher + Selected Summary & Clear Action */}
       <div
         className={`flex flex-col justify-between gap-2.5 min-w-0 flex-1 ${
           compactHorizontalOnSmall ? 'sm:order-2 lg:contents' : 'contents'
@@ -534,7 +867,7 @@ export function InteractiveBodySilhouetteCard({
               {title}
             </h2>
             <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
-              Ilumina una o varias zonas.
+              Cuerpo completo (28 zonas).
             </p>
           </div>
 
@@ -551,7 +884,7 @@ export function InteractiveBodySilhouetteCard({
                   type="button"
                   aria-pressed={selected}
                   onClick={() => onChangeSex(option)}
-                  className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                  className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                     selected
                       ? 'bg-teal-400 text-[#18181B] font-semibold'
                       : 'text-slate-300 hover:text-white'
@@ -566,17 +899,25 @@ export function InteractiveBodySilhouetteCard({
 
         {activeZones.length > 0 && (
           <div
-            className={`pt-2 border-t border-white/10 flex items-center justify-end ${
+            className={`pt-2 border-t border-white/10 space-y-1.5 ${
               compactHorizontalOnSmall ? 'lg:order-3' : 'order-3'
             }`}
           >
-            <button
-              type="button"
-              onClick={onClearZones}
-              className="text-[11px] font-medium text-slate-400 hover:text-white transition-colors"
+            <p
+              data-testid="silhouette-selected-summary"
+              className="text-[11px] text-slate-200 leading-snug"
             >
-              Limpiar selección
-            </button>
+              {activeLabels.join(' · ')}
+            </p>
+            <div className="flex items-center justify-end">
+              <button
+                type="button"
+                onClick={onClearZones}
+                className="text-[11px] font-medium text-slate-400 hover:text-white transition-colors cursor-pointer"
+              >
+                Limpiar selección
+              </button>
+            </div>
           </div>
         )}
       </div>

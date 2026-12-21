@@ -12,6 +12,7 @@ import {
   Stethoscope,
   Trash2,
 } from 'lucide-react';
+import { BrandLogo } from '../BrandLogo';
 import type {
   ClinicalEvaluation,
   EvaluationAnamnesis,
@@ -2016,8 +2017,9 @@ export function PatientEvaluationTab({
                 <button
                   type="submit"
                   disabled={isSaving}
-                  className="px-4 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-medium hover:bg-[#115E59] disabled:opacity-60"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-medium hover:bg-[#115E59] disabled:opacity-60"
                 >
+                  <BrandLogo variant="dark" size="btn" showWordmark={false} />
                   {isSaving ? 'Guardando...' : 'Guardar evaluación'}
                 </button>
               </div>

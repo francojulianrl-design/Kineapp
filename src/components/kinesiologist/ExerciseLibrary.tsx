@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Check, Plus, Search } from 'lucide-react';
-import { EXERCISE_TEMPLATES } from '../../data/seedData';
+import { EXERCISE_TEMPLATES } from '../../data/exerciseTemplates';
 import { useClinicalStore } from '../../context/ClinicalStoreContext';
 import type { ExerciseLocation, ExerciseTemplate } from '../../types/clinical';
 

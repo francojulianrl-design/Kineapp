@@ -1,6 +1,8 @@
 import { useMemo } from 'react';
 import { Calendar, ClipboardCheck, HeartPulse, ShieldAlert } from 'lucide-react';
 import { useClinicalStore } from '../../context/ClinicalStoreContext';
+import { BrandLogo, BrandWatermark } from '../BrandLogo';
+import { PWAInstallButton } from '../shared/PWAInstallButton';
 import type { EvaluationBodyComposition, Patient } from '../../types/clinical';
 import {
   calculateAgeFromBirthDate,
@@ -165,8 +167,12 @@ export function PatientProfileView({ patient }: PatientProfileViewProps) {
         className="bg-white border border-slate-200 rounded-2xl overflow-hidden"
       >
         {/* Top Identity Row */}
-        <div className="p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-4 min-w-0">
+        <div className="relative overflow-hidden p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <BrandWatermark
+            variant="monochrome"
+            className="w-36 h-36 opacity-[0.045] absolute -right-5 -top-5"
+          />
+          <div className="relative z-10 flex items-center gap-4 min-w-0">
             <div
               aria-hidden="true"
               className="w-12 h-12 rounded-xl bg-[#18181B] text-white font-display font-bold text-base flex items-center justify-center shrink-0"
@@ -192,12 +198,15 @@ export function PatientProfileView({ patient }: PatientProfileViewProps) {
             </div>
           </div>
 
-          <div className="sm:text-right shrink-0 pt-3 sm:pt-0 border-t sm:border-t-0 border-slate-100">
+          <div className="relative z-10 sm:text-right shrink-0 pt-3 sm:pt-0 border-t sm:border-t-0 border-slate-100">
             <p className="text-xs text-slate-500">Fase de rehabilitación</p>
             <p className="text-sm font-semibold text-[#0F766E] mt-0.5">{patient.phase}</p>
-            <p className="text-xs text-slate-500 mt-1">
-              Kinesiólogo: <span className="font-medium text-[#18181B]">{patient.kinesiologistName}</span>
-            </p>
+            <div className="text-xs text-slate-500 mt-1 inline-flex items-center gap-1.5 sm:justify-end">
+              <BrandLogo variant="light" size="xs" showWordmark={false} />
+              <span>
+                Kinesiólogo: <span className="font-medium text-[#18181B]">{patient.kinesiologistName}</span>
+              </span>
+            </div>
           </div>
         </div>
 
@@ -592,6 +601,8 @@ export function PatientProfileView({ patient }: PatientProfileViewProps) {
               Registra una nota al completar tu ejercicio o escribe a {patient.kinesiologistName} si notas inflamación persistente al día siguiente, dolor punzante agudo (EVA ≥ 7/10) o sensación de inestabilidad articular.
             </p>
           </section>
+
+          <PWAInstallButton variant="banner" />
         </div>
       </div>
     </div>

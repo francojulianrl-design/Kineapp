@@ -8,14 +8,22 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { AlertCircle, ArrowUpRight, CheckCircle2, ClipboardList, Users } from 'lucide-react';
+import { AlertCircle, ArrowUpRight, ClipboardList, Droplets, Users } from 'lucide-react';
 import { useClinicalStore } from '../../context/ClinicalStoreContext';
+import { BrandLogo } from '../BrandLogo';
 import {
   calculateAdherencePercent,
+  calculateWaterGoalMl,
   describeEvaSeverity,
+  describeHydrationStatus,
+  describeRpeLevel,
+  describeWellnessStatus,
   formatIsoDate,
+  formatLitersEs,
   formatShortDateEs,
+  getCheckInForDate,
   getClinicalAlerts,
+  getLatestDailyCheckIn,
 } from '../../utils/clinicalMath';
 
 interface ClinicalOverviewProps {
@@ -30,8 +38,7 @@ export function ClinicalOverview({ onOpenPatient, onCreatePatient }: ClinicalOve
     allWorkoutLogsByPatient,
     allEvolutionsByPatient,
     allEvaluationsByPatient,
-    mode,
-    seedCloudDemoData,
+    allDailyCheckInsByPatient,
   } = useClinicalStore();
 
   const todayIso = useMemo(() => formatIsoDate(new Date()), []);
@@ -67,12 +74,51 @@ export function ClinicalOverview({ onOpenPatient, onCreatePatient }: ClinicalOve
       ),
     }));
 
-    const alerts = getClinicalAlerts(
+    const baseAlerts = getClinicalAlerts(
       patients,
       allExercisesByPatient,
       allWorkoutLogsByPatient,
       allEvolutionsByPatient,
       todayIso,
+    );
+
+    const readinessRows = activePatients.map((p) => {
+      const checkIns = allDailyCheckInsByPatient[p.id] ?? [];
+      const todayChk = getCheckInForDate(checkIns, todayIso);
+      const latestChk = getLatestDailyCheckIn(checkIns);
+      const waterGoalMl = todayChk?.waterGoalMl ?? calculateWaterGoalMl(p.weightKg);
+      const waterMl = todayChk?.waterMl ?? 0;
+      return {
+        patient: p,
+        latestChk,
+        todayChk,
+        waterMl,
+        waterGoalMl,
+        hydration: describeHydrationStatus(waterMl, waterGoalMl),
+        wellnessStatus:
+          typeof latestChk?.wellnessTotal === 'number'
+            ? describeWellnessStatus(latestChk.wellnessTotal)
+            : null,
+        rpeMeta:
+          typeof latestChk?.rpe === 'number' ? describeRpeLevel(latestChk.rpe) : null,
+      };
+    });
+
+    const wellnessAlerts = readinessRows
+      .filter(
+        (r) =>
+          typeof r.latestChk?.wellnessTotal === 'number' && r.latestChk.wellnessTotal <= 14,
+      )
+      .map((r) => ({
+        patientId: r.patient.id,
+        patientName: r.patient.fullName,
+        severity: 'media' as const,
+        label: `Wellness bajo (${r.latestChk?.wellnessTotal}/25 · Fatiga)`,
+        detail: `Reportado el ${formatShortDateEs(r.latestChk?.date ?? todayIso)} · Sugiere regular carga`,
+      }));
+
+    const alerts = [...baseAlerts, ...wellnessAlerts].sort((a, b) =>
+      a.severity === 'alta' && b.severity !== 'alta' ? -1 : 1,
     );
 
     return {
@@ -84,6 +130,7 @@ export function ClinicalOverview({ onOpenPatient, onCreatePatient }: ClinicalOve
       recentLogs,
       chartData,
       alerts,
+      readinessRows,
     };
   }, [
     patients,
@@ -91,6 +138,7 @@ export function ClinicalOverview({ onOpenPatient, onCreatePatient }: ClinicalOve
     allWorkoutLogsByPatient,
     allEvolutionsByPatient,
     allEvaluationsByPatient,
+    allDailyCheckInsByPatient,
     todayIso,
   ]);
 
@@ -110,19 +158,10 @@ export function ClinicalOverview({ onOpenPatient, onCreatePatient }: ClinicalOve
           <button
             type="button"
             onClick={onCreatePatient}
-            className="px-4 py-2.5 rounded-lg bg-[#0F766E] text-white text-sm font-medium hover:bg-[#115E59] transition-colors"
+            className="px-4 py-2.5 rounded-lg bg-[#0F766E] text-white text-sm font-medium hover:bg-[#115E59] transition-colors cursor-pointer"
           >
             Registrar primer paciente
           </button>
-          {mode === 'cloud' && (
-            <button
-              type="button"
-              onClick={() => void seedCloudDemoData()}
-              className="px-4 py-2.5 rounded-lg border border-slate-300 text-slate-700 text-sm font-medium hover:bg-slate-50 transition-colors"
-            >
-              Cargar paciente de ejemplo
-            </button>
-          )}
         </div>
       </div>
     );
@@ -244,7 +283,7 @@ export function ClinicalOverview({ onOpenPatient, onCreatePatient }: ClinicalOve
 
           {stats.alerts.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center py-8">
-              <CheckCircle2 className="w-8 h-8 text-[#15803D] mb-2" />
+              <BrandLogo variant="light" size="md" showWordmark={false} className="mb-2" />
               <p className="text-sm font-medium text-[#18181B]">Sin alertas críticas</p>
               <p className="text-xs text-slate-500 mt-1">
                 Todos los pacientes activos mantienen dolor controlado y buena adherencia.
@@ -284,6 +323,117 @@ export function ClinicalOverview({ onOpenPatient, onCreatePatient }: ClinicalOve
           )}
         </section>
       </div>
+
+      {/* Daily Readiness Overview: Test Wellness, RPE & Hydration per Active Patient */}
+      {stats.readinessRows.length > 0 && (
+        <section
+          data-testid="overview-readiness-table"
+          className="bg-white border border-slate-200 rounded-xl p-6"
+        >
+          <div className="flex items-center justify-between mb-5">
+            <div>
+              <h2 className="font-display text-base font-semibold text-[#18181B]">
+                Bienestar, Esfuerzo (RPE) e Hidratación de pacientes activos
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Último Test Wellness (/25), percepción de esfuerzo (/10) e hidratación acumulada hoy
+              </p>
+            </div>
+            <Droplets className="w-4 h-4 text-sky-600" />
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 text-xs font-medium text-slate-500">
+                  <th className="py-2.5 pr-4">Paciente</th>
+                  <th className="py-2.5 pr-4">Test Wellness</th>
+                  <th className="py-2.5 pr-4">Esfuerzo RPE</th>
+                  <th className="py-2.5 pr-4">Hidratación hoy</th>
+                  <th className="py-2.5 text-right">Ficha</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {stats.readinessRows.map((row) => (
+                  <tr key={row.patient.id} className="hover:bg-slate-50/70 transition-colors">
+                    <td className="py-3 pr-4 font-medium text-[#18181B] whitespace-nowrap">
+                      {row.patient.fullName}
+                      <span className="block text-[11px] font-normal text-slate-500">
+                        {row.patient.phase}
+                      </span>
+                    </td>
+                    <td className="py-3 pr-4 whitespace-nowrap">
+                      {typeof row.latestChk?.wellnessTotal === 'number' && row.wellnessStatus ? (
+                        <span
+                          className={`font-mono tabular-nums text-xs font-semibold ${
+                            row.wellnessStatus.tone === 'emerald'
+                              ? 'text-[#15803D]'
+                              : row.wellnessStatus.tone === 'amber'
+                                ? 'text-[#B45309]'
+                                : 'text-[#B91C1C]'
+                          }`}
+                        >
+                          {row.latestChk.wellnessTotal}/25 · {row.wellnessStatus.label}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-slate-400">Sin registro</span>
+                      )}
+                    </td>
+                    <td className="py-3 pr-4 whitespace-nowrap">
+                      {typeof row.latestChk?.rpe === 'number' && row.rpeMeta ? (
+                        <span className="font-mono tabular-nums text-xs font-medium text-slate-700">
+                          {row.latestChk.rpe}/10 · {row.rpeMeta.label}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-slate-400">Sin registro</span>
+                      )}
+                    </td>
+                    <td className="py-3 pr-4 min-w-[170px]">
+                      <div className="flex items-center gap-2">
+                        <div className="w-20 h-1.5 bg-slate-100 rounded-full overflow-hidden shrink-0">
+                          <div
+                            className={`h-full rounded-full ${
+                              row.hydration.tone === 'emerald'
+                                ? 'bg-emerald-500'
+                                : row.hydration.tone === 'sky'
+                                  ? 'bg-sky-500'
+                                  : 'bg-amber-400'
+                            }`}
+                            style={{ width: `${row.hydration.percent}%` }}
+                          />
+                        </div>
+                        <span className="font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
+                          {formatLitersEs(row.waterMl)} / {formatLitersEs(row.waterGoalMl)}
+                        </span>
+                        <span
+                          className={`text-[11px] font-semibold whitespace-nowrap ${
+                            row.hydration.tone === 'emerald'
+                              ? 'text-[#15803D]'
+                              : row.hydration.tone === 'sky'
+                                ? 'text-sky-700'
+                                : 'text-[#B45309]'
+                          }`}
+                        >
+                          · {row.hydration.label}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="py-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => onOpenPatient(row.patient.id)}
+                        className="text-xs font-medium text-[#0F766E] hover:underline cursor-pointer"
+                      >
+                        Ver ficha
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* Live Patient Activity Feed */}
       <section className="bg-white border border-slate-200 rounded-xl p-6">
