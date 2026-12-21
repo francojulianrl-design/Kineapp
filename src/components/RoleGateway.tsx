@@ -82,12 +82,14 @@ export function RoleGateway() {
       />
 
       <div className="relative z-10 w-full max-w-[380px] flex flex-col items-center text-center">
-        <BrandLogo variant="light" size="xl" showWordmark={false} />
+        <BrandLogo variant="light" size="xl" showWordmark={false} label="MyKine" />
 
-        <h1 className="font-display text-2xl font-semibold tracking-tight text-[#18181B] mt-5">
-          Franco R López
+        <h1 className="font-display text-2xl font-bold tracking-tight text-[#18181B] mt-4">
+          MyKine
         </h1>
-        <p className="text-sm text-slate-500 mt-1">Kinesiología &amp; Rehabilitación</p>
+        <p className="text-sm text-slate-500 mt-1">
+          Franco R López · Kinesiología &amp; Rehabilitación
+        </p>
 
         {/* Access Method Switcher */}
         <div

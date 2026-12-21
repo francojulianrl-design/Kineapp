@@ -158,7 +158,7 @@ export function PWAInstallButton({
                 </div>
                 <div>
                   <h3 className="font-display text-base font-bold text-[#18181B]">
-                    Instalar Franco Kine
+                    Instalar MyKine
                   </h3>
                   <p className="text-xs text-slate-500">
                     Acceso directo en tu pantalla de inicio

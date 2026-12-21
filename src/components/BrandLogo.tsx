@@ -15,6 +15,7 @@ interface BrandLogoProps {
   variant?: BrandLogoVariant;
   size?: 'xs' | 'btn' | 'sm' | 'md' | 'lg' | 'xl';
   showWordmark?: boolean;
+  label?: string;
   className?: string;
 }
 
@@ -24,7 +25,7 @@ const SIZE_MAP = {
   sm: 'w-7 h-7',
   md: 'w-9 h-9',
   lg: 'w-12 h-12',
-  xl: 'w-24 h-24',
+  xl: 'w-28 h-28',
 };
 
 function BrandLogoFallbackSvg({
@@ -53,6 +54,7 @@ export function BrandLogo({
   variant = 'light',
   size = 'md',
   showWordmark = true,
+  label = 'Franco R López',
   className = '',
 }: BrandLogoProps) {
   const [imgFailed, setImgFailed] = useState(false);
@@ -63,7 +65,7 @@ export function BrandLogo({
       {!imgFailed ? (
         <img
           src={src}
-          alt={showWordmark ? '' : 'Logo Franco R López'}
+          alt={showWordmark ? '' : `Logo ${label}`}
           aria-hidden={showWordmark ? true : undefined}
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
@@ -78,7 +80,7 @@ export function BrandLogo({
             size === 'lg' ? 'text-xl' : size === 'sm' || size === 'xs' || size === 'btn' ? 'text-sm' : 'text-base'
           } ${variant === 'dark' ? 'text-white' : 'text-[#18181B]'}`}
         >
-          Franco R López
+          {label}
         </span>
       )}
     </span>

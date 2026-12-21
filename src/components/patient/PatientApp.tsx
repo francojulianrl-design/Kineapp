@@ -51,7 +51,7 @@ export function PatientApp() {
       {/* Clean 3-Zone Top Bar (Compact 52px on mobile) */}
       <header className="sticky top-0 z-30 h-[52px] md:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-full flex items-center justify-between gap-3 sm:gap-6">
-          <BrandLogo variant="light" size="sm" />
+          <BrandLogo variant="light" size="md" label="MyKine" />
 
           {/* Desktop 4 clean single-line text nav links */}
           <nav
