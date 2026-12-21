@@ -12,11 +12,11 @@ function AppRouter() {
   if (!authReady) {
     return (
       <main className="min-h-screen bg-white text-[#18181B] flex flex-col items-center justify-center px-6">
-        <BrandLogo variant="light" size="xl" showWordmark={false} />
-        <p className="mt-5 font-display text-lg font-semibold tracking-tight text-[#18181B]">
-          Franco R López
+        <BrandLogo variant="light" size="xl" showWordmark={false} label="MyKine" />
+        <p className="mt-5 font-display text-lg font-bold tracking-tight text-[#18181B]">
+          MyKine
         </p>
-        <p className="mt-1 text-xs text-slate-500">Cargando tu sesión...</p>
+        <p className="mt-1 text-xs text-slate-500">Franco R López · Cargando tu sesión...</p>
         <div className="mt-5 w-28 h-1 rounded-full bg-slate-100 overflow-hidden">
           <div className="h-full w-1/2 bg-[#0F766E] rounded-full animate-pulse" />
         </div>

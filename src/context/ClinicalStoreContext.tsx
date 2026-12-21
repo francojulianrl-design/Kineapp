@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  browserPopupRedirectResolver,
   getRedirectResult,
   onAuthStateChanged,
   signInAnonymously,
@@ -24,6 +25,7 @@ import {
   writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
 import {
   detectBrowserEnvironment,
@@ -128,10 +130,10 @@ function formatGoogleAuthError(err: unknown, env: BrowserEnvironmentInfo): strin
     case 'auth/popup-blocked':
       return env.isInIframe
         ? 'El navegador bloqueó la ventana de Google dentro de la vista previa. Abre la app en una pestaña nueva e intenta nuevamente.'
-        : 'Tu navegador bloqueó la ventana emergente de Google. Permite las ventanas emergentes para este sitio e intenta nuevamente.';
+        : `Tu navegador bloqueó la ventana emergente de Google. Haz clic en el ícono de ventana bloqueada en la barra de direcciones (arriba a la derecha), permite las ventanas emergentes para ${host || 'este sitio'} y vuelve a intentarlo.`;
     case 'auth/operation-not-supported-in-this-environment':
     case 'auth/web-storage-unsupported':
-      return `Este navegador restringe el almacenamiento necesario para Google. Ábrela directamente en ${env.isIOS ? 'Safari' : 'Google Chrome'} (fuera de modo incógnito o de WhatsApp/Instagram).`;
+      return `Este navegador restringe las cookies o el almacenamiento necesarios para Google. Desactiva el bloqueo estricto de rastreadores/cookies de terceros para este sitio o ábrelo en Google Chrome / Safari.`;
     case 'auth/network-request-failed':
       return 'Error de conexión con Google. Revisa tu conexión a internet e intenta nuevamente.';
     case 'auth/internal-error':
@@ -358,16 +360,35 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     clearLegacyLocalStorageKeys();
   }, []);
 
-  // Handle pending Google OAuth redirect result (mobile Safari/Chrome or standalone PWA fallback)
+  // Handle pending Google OAuth redirect result (if same-origin redirect was used)
   useEffect(() => {
     let active = true;
     const env = detectBrowserEnvironment();
-    getRedirectResult(auth)
+    let hadPendingRedirect = false;
+    try {
+      const ts = window.sessionStorage.getItem('mykine_google_redirect_ts');
+      if (ts && Date.now() - Number(ts) < 5 * 60 * 1000) {
+        hadPendingRedirect = true;
+      }
+      window.sessionStorage.removeItem('mykine_google_redirect_ts');
+    } catch {
+      // Ignore storage access errors
+    }
+
+    getRedirectResult(auth, browserPopupRedirectResolver)
       .then((res) => {
-        if (!active || !res?.user) return;
-        setLinkedPatientId(null);
-        setRole(resolveRoleForAuthenticatedEmail(res.user.email));
-        setMode('cloud');
+        if (!active) return;
+        if (res?.user) {
+          setUser(res.user);
+          setLinkedPatientId(null);
+          setRole(resolveRoleForAuthenticatedEmail(res.user.email));
+          setMode('cloud');
+          setAuthReady(true);
+        } else if (hadPendingRedirect && !auth.currentUser) {
+          setAuthError(
+            'Tu navegador bloqueó la sesión al volver desde Google (cookies de terceros bloqueadas). Permite las ventanas emergentes para este sitio y vuelve a tocar "Ingresar con Google".',
+          );
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -813,26 +834,37 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     }
 
     try {
-      const res = await signInWithPopup(auth, googleProvider);
+      const res = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
       if (res.user) {
+        setUser(res.user);
         setLinkedPatientId(null);
         setRole(resolveRoleForAuthenticatedEmail(res.user.email));
         setMode('cloud');
+        setAuthReady(true);
       }
     } catch (err) {
       const code = extractFirebaseAuthCode(err);
+      const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+      const isSameOriginAuthHost =
+        Boolean(currentHost) && currentHost === firebaseConfig.authDomain;
+
+      // Cross-origin signInWithRedirect (e.g. *.vercel.app -> *.firebaseapp.com) fails silently
+      // in modern Chrome/Edge/Safari/Firefox due to third-party storage partitioning, causing an
+      // infinite loop back to the login screen. Only fall back to redirect when same-origin.
       const shouldFallbackToRedirect =
+        isSameOriginAuthHost &&
         !env.isInIframe &&
         (code === 'auth/popup-blocked' ||
-          code === 'auth/operation-not-supported-in-this-environment' ||
-          (env.isStandalone &&
-            code !== 'auth/popup-closed-by-user' &&
-            code !== 'auth/cancelled-popup-request' &&
-            code !== 'auth/unauthorized-domain'));
+          code === 'auth/operation-not-supported-in-this-environment');
 
       if (shouldFallbackToRedirect) {
         try {
-          await signInWithRedirect(auth, googleProvider);
+          try {
+            window.sessionStorage.setItem('mykine_google_redirect_ts', String(Date.now()));
+          } catch {
+            // Ignore sessionStorage restrictions
+          }
+          await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
           return;
         } catch (redirectErr) {
           setAuthError(formatGoogleAuthError(redirectErr, env));

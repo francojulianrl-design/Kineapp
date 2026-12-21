@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { AlertTriangle, Check, Copy, ExternalLink, KeyRound, Lock, Mail } from 'lucide-react';
 import { useClinicalStore } from '../context/ClinicalStoreContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -32,9 +32,12 @@ export function RoleGateway() {
   const currentUrl = typeof window !== 'undefined' ? window.location.href : '';
   const androidChromeUrl = isAndroid && currentUrl ? buildAndroidChromeIntentUrl(currentUrl) : '';
 
-  useEffect(() => {
-    clearAuthError();
-  }, [activeTab, clearAuthError]);
+  const handleSelectTab = (nextTab: LoginTab) => {
+    if (nextTab !== activeTab) {
+      clearAuthError();
+      setActiveTab(nextTab);
+    }
+  };
 
   const handleCopyUrl = async () => {
     if (!currentUrl) return;
@@ -102,7 +105,7 @@ export function RoleGateway() {
             role="tab"
             aria-selected={activeTab === 'google'}
             data-testid="login-tab-google"
-            onClick={() => setActiveTab('google')}
+            onClick={() => handleSelectTab('google')}
             className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'google'
                 ? 'bg-white text-[#18181B] shadow-xs'
@@ -117,7 +120,7 @@ export function RoleGateway() {
             role="tab"
             aria-selected={activeTab === 'code'}
             data-testid="login-tab-code"
-            onClick={() => setActiveTab('code')}
+            onClick={() => handleSelectTab('code')}
             className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'code'
                 ? 'bg-white text-[#0F766E] shadow-xs'
