@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
   browserPopupRedirectResolver,
+  browserSessionPersistence,
   getAuth,
   GoogleAuthProvider,
   indexedDBLocalPersistence,
@@ -16,16 +17,22 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
 // Persist auth sessions in IndexedDB first (reliable in iOS/Android standalone PWAs)
-// with localStorage fallback so patient & kinesiologist sessions stay open indefinitely.
+// with localStorage and sessionStorage fallbacks so strict/embedded browsers never fail initialization.
 let authInstance: Auth;
 try {
   authInstance = initializeAuth(app, {
-    persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+    persistence: [
+      indexedDBLocalPersistence,
+      browserLocalPersistence,
+      browserSessionPersistence,
+    ],
     popupRedirectResolver: browserPopupRedirectResolver,
   });
 } catch {
   authInstance = getAuth(app);
 }
+
+authInstance.languageCode = 'es';
 
 export const auth = authInstance;
 export const googleProvider = new GoogleAuthProvider();

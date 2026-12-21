@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { KeyRound, Lock, Mail } from 'lucide-react';
+import { AlertTriangle, Check, Copy, ExternalLink, KeyRound, Lock, Mail } from 'lucide-react';
 import { useClinicalStore } from '../context/ClinicalStoreContext';
+import { usePWAInstall } from '../hooks/usePWAInstall';
+import { buildAndroidChromeIntentUrl } from '../utils/pwaInstallStore';
 import { BrandLogo, BrandWatermark } from './BrandLogo';
 import { PWAInstallButton } from './shared/PWAInstallButton';
 
@@ -8,6 +10,7 @@ type LoginTab = 'google' | 'code';
 
 export function RoleGateway() {
   const { signInWithGoogle, signInWithAccessCode, authError, clearAuthError } = useClinicalStore();
+  const { isInAppBrowser, inAppBrowserName, isInIframe, isIOS, isAndroid } = usePWAInstall();
 
   const [initialParams] = useState(() => {
     if (typeof window === 'undefined') return { rut: '', codigo: '' };
@@ -24,10 +27,32 @@ export function RoleGateway() {
   const [rutInput, setRutInput] = useState(initialParams.rut);
   const [codeInput, setCodeInput] = useState(initialParams.codigo);
   const [submitting, setSubmitting] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const currentUrl = typeof window !== 'undefined' ? window.location.href : '';
+  const androidChromeUrl = isAndroid && currentUrl ? buildAndroidChromeIntentUrl(currentUrl) : '';
 
   useEffect(() => {
     clearAuthError();
   }, [activeTab, clearAuthError]);
+
+  const handleCopyUrl = async () => {
+    if (!currentUrl) return;
+    try {
+      await navigator.clipboard.writeText(currentUrl);
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 2500);
+    } catch {
+      const input = document.createElement('input');
+      input.value = currentUrl;
+      document.body.appendChild(input);
+      input.select();
+      document.execCommand('copy');
+      document.body.removeChild(input);
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 2500);
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     setSubmitting(true);
@@ -106,6 +131,49 @@ export function RoleGateway() {
         <div className="w-full mt-5 text-left">
           {activeTab === 'google' ? (
             <div className="space-y-3 text-center">
+              {isInAppBrowser && (
+                <div
+                  data-testid="inapp-browser-warning"
+                  className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 text-left space-y-2.5"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <p className="text-xs text-amber-950 leading-relaxed">
+                      Abriste este enlace dentro de <strong>{inAppBrowserName}</strong>. Google no permite iniciar sesión en navegadores integrados: ábrelo en{' '}
+                      <strong>{isIOS ? 'Safari' : 'Google Chrome'}</strong>.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {isAndroid && androidChromeUrl && (
+                      <a
+                        href={androidChromeUrl}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#115E59] transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Abrir en Chrome
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyUrl()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-950 text-xs font-semibold hover:bg-amber-100/60 transition-colors cursor-pointer"
+                    >
+                      {copiedUrl ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[#0F766E]" />
+                          Enlace copiado
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copiar enlace
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <button
                 type="button"
                 disabled={submitting}
@@ -184,9 +252,49 @@ export function RoleGateway() {
           <div
             role="alert"
             data-testid="auth-error-banner"
-            className="mt-4 w-full rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-[#B91C1C] leading-relaxed text-left"
+            className="mt-4 w-full rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-[#B91C1C] leading-relaxed text-left space-y-2"
           >
-            {authError}
+            <p>{authError}</p>
+            {(isInIframe || isInAppBrowser) && currentUrl && (
+              <div className="flex flex-wrap gap-2 pt-0.5">
+                {isAndroid && isInAppBrowser && androidChromeUrl ? (
+                  <a
+                    href={androidChromeUrl}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#18181B] text-white text-[11px] font-semibold hover:bg-slate-800 transition-colors"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    Abrir en Chrome
+                  </a>
+                ) : (
+                  <a
+                    href={currentUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#18181B] text-white text-[11px] font-semibold hover:bg-slate-800 transition-colors"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    Abrir en pestaña nueva
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleCopyUrl()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-red-200 text-[#B91C1C] text-[11px] font-semibold hover:bg-red-100/50 transition-colors cursor-pointer"
+                >
+                  {copiedUrl ? (
+                    <>
+                      <Check className="w-3 h-3" />
+                      Copiado
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      Copiar enlace
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
         )}
 

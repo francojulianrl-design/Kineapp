@@ -31,6 +31,18 @@
   </head>
   <body class="bg-[#F8F9FA] text-[#18181B] antialiased selection:bg-[#0F766E]/15 selection:text-[#0F766E]">
     <div id="root"></div>
+    <script>
+      window.__pwaDeferredPrompt = null;
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        window.__pwaDeferredPrompt = e;
+        window.dispatchEvent(new CustomEvent('pwa:prompt-ready'));
+      });
+      window.addEventListener('appinstalled', function () {
+        window.__pwaDeferredPrompt = null;
+        window.dispatchEvent(new CustomEvent('pwa:installed'));
+      });
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

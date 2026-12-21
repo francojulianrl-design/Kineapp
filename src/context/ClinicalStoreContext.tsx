@@ -1,8 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInAnonymously,
   signInWithPopup,
+  signInWithRedirect,
   signOut as firebaseSignOut,
   type User,
 } from 'firebase/auth';
@@ -23,6 +25,10 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
+import {
+  detectBrowserEnvironment,
+  type BrowserEnvironmentInfo,
+} from '../utils/pwaInstallStore';
 import {
   buildPatientDiagnosisSyncPatch,
   calculateWaterGoalMl,
@@ -97,6 +103,43 @@ function clearLegacyLocalStorageKeys() {
     }
   } catch {
     // Ignore storage access errors in restricted environments
+  }
+}
+
+function extractFirebaseAuthCode(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string') {
+    return (err as { code: string }).code;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const match = msg.match(/\((auth\/[a-z0-9-]+)\)/i) ?? msg.match(/(auth\/[a-z0-9-]+)/i);
+  return match ? match[1].toLowerCase() : '';
+}
+
+function formatGoogleAuthError(err: unknown, env: BrowserEnvironmentInfo): string {
+  const code = extractFirebaseAuthCode(err);
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Se cerró la ventana de Google antes de completar el ingreso. Vuelve a intentarlo.';
+    case 'auth/unauthorized-domain':
+      return `El dominio "${host}" no está autorizado en Firebase Auth. Agrégalo en Firebase Console → Authentication → Settings → Dominios autorizados, o abre la app desde el enlace oficial.`;
+    case 'auth/popup-blocked':
+      return env.isInIframe
+        ? 'El navegador bloqueó la ventana de Google dentro de la vista previa. Abre la app en una pestaña nueva e intenta nuevamente.'
+        : 'Tu navegador bloqueó la ventana emergente de Google. Permite las ventanas emergentes para este sitio e intenta nuevamente.';
+    case 'auth/operation-not-supported-in-this-environment':
+    case 'auth/web-storage-unsupported':
+      return `Este navegador restringe el almacenamiento necesario para Google. Ábrela directamente en ${env.isIOS ? 'Safari' : 'Google Chrome'} (fuera de modo incógnito o de WhatsApp/Instagram).`;
+    case 'auth/network-request-failed':
+      return 'Error de conexión con Google. Revisa tu conexión a internet e intenta nuevamente.';
+    case 'auth/internal-error':
+      return `Ocurrió un error temporal con la ventana de Google. Intenta abrir la app directamente en ${env.isIOS ? 'Safari' : 'Google Chrome'}.`;
+    default:
+      return code
+        ? `No se pudo iniciar sesión con Google (${code}). Prueba abriendo la app directamente en ${env.isIOS ? 'Safari' : 'Google Chrome'} o ingresa con RUT y Código.`
+        : `No se pudo iniciar sesión con Google. Abre la app directamente en ${env.isIOS ? 'Safari' : 'Google Chrome'} o usa el acceso con RUT y Código.`;
   }
 }
 
@@ -313,6 +356,26 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
   // Clean out any legacy local demo cache from previous builds
   useEffect(() => {
     clearLegacyLocalStorageKeys();
+  }, []);
+
+  // Handle pending Google OAuth redirect result (mobile Safari/Chrome or standalone PWA fallback)
+  useEffect(() => {
+    let active = true;
+    const env = detectBrowserEnvironment();
+    getRedirectResult(auth)
+      .then((res) => {
+        if (!active || !res?.user) return;
+        setLinkedPatientId(null);
+        setRole(resolveRoleForAuthenticatedEmail(res.user.email));
+        setMode('cloud');
+      })
+      .catch((err) => {
+        if (!active) return;
+        setAuthError(formatGoogleAuthError(err, env));
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Persistent Auth Readiness Gate: restores both Google sessions and RUT+Código sessions seamlessly
@@ -740,6 +803,15 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
+    const env = detectBrowserEnvironment();
+
+    if (env.isInAppBrowser) {
+      setAuthError(
+        `Google bloquea el inicio de sesión dentro de ${env.inAppBrowserName ?? 'este navegador integrado'}. Abre el enlace directamente en ${env.isIOS ? 'Safari' : 'Google Chrome'} para ingresar con tu correo.`,
+      );
+      return;
+    }
+
     try {
       const res = await signInWithPopup(auth, googleProvider);
       if (res.user) {
@@ -748,14 +820,27 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         setMode('cloud');
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('popup-closed-by-user')) {
-        setAuthError('Se cerró la ventana de Google antes de completar el ingreso.');
-      } else {
-        setAuthError(
-          'No fue posible iniciar sesión con Google en este navegador. Intenta nuevamente o usa el acceso con RUT y Código.',
-        );
+      const code = extractFirebaseAuthCode(err);
+      const shouldFallbackToRedirect =
+        !env.isInIframe &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment' ||
+          (env.isStandalone &&
+            code !== 'auth/popup-closed-by-user' &&
+            code !== 'auth/cancelled-popup-request' &&
+            code !== 'auth/unauthorized-domain'));
+
+      if (shouldFallbackToRedirect) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          setAuthError(formatGoogleAuthError(redirectErr, env));
+          return;
+        }
       }
+
+      setAuthError(formatGoogleAuthError(err, env));
     }
   }, []);
 
