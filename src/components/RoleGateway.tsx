@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Check, Copy, ExternalLink, KeyRound, Lock, Mail } from 'lucide-react';
 import { useClinicalStore } from '../context/ClinicalStoreContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -20,6 +20,20 @@ export function RoleGateway() {
       codigo: (params.get('codigo') ?? '').trim().toUpperCase(),
     };
   });
+
+  // Immediately clear sensitive ?rut=&codigo= params from the address bar so credentials
+  // do not persist in browser history or leak via Referer headers.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.location.search) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('rut') || params.has('codigo')) {
+      params.delete('rut');
+      params.delete('codigo');
+      const remaining = params.toString();
+      const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, document.title, cleanUrl);
+    }
+  }, []);
 
   const [activeTab, setActiveTab] = useState<LoginTab>(
     initialParams.rut || initialParams.codigo ? 'code' : 'google',

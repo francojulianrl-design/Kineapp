@@ -195,56 +195,44 @@ service cloud.firestore {
 
     function isValidAnamnesis(m) {
       return m is map
+        && m.size() <= 8
         && m.keys().hasOnly([
           'medicalDiagnosis', 'chiefComplaint', 'presentIllness', 'morbidHistory',
           'surgicalTraumaHistory', 'medications', 'habits', 'psychosocialContext'
         ])
-        && isOptStr(m, 'medicalDiagnosis', 300)
-        && isOptStr(m, 'chiefComplaint', 500)
-        && isOptStr(m, 'presentIllness', 800)
-        && isOptStr(m, 'morbidHistory', 600)
-        && isOptStr(m, 'surgicalTraumaHistory', 600)
-        && isOptStr(m, 'medications', 500)
-        && isOptStr(m, 'habits', 500)
-        && isOptStr(m, 'psychosocialContext', 600);
+        && (!('medicalDiagnosis' in m) || (m.medicalDiagnosis is string && m.medicalDiagnosis.size() <= 500))
+        && (!('chiefComplaint' in m) || (m.chiefComplaint is string && m.chiefComplaint.size() <= 1000))
+        && (!('presentIllness' in m) || (m.presentIllness is string && m.presentIllness.size() <= 2500));
     }
 
     function isValidPainAssessment(m) {
       return m is map
+        && m.size() <= 6
         && m.keys().hasOnly([
           'painWorstEva', 'locationRadiation', 'character', 'behavior24h',
           'aggravatingFactors', 'relievingFactors'
         ])
         && (!('painWorstEva' in m) || (m.painWorstEva is number && m.painWorstEva >= 0 && m.painWorstEva <= 10))
-        && isOptStr(m, 'locationRadiation', 300)
-        && (!('character' in m) || (m.character is list && m.character.size() <= 6 && m.character.hasOnly(['Punzante', 'Quemante', 'Urente', 'Sordo', 'Opresivo', 'Eléctrico'])))
-        && isOptStr(m, 'behavior24h', 400)
-        && isOptStr(m, 'aggravatingFactors', 300)
-        && isOptStr(m, 'relievingFactors', 300);
+        && (!('locationRadiation' in m) || (m.locationRadiation is string && m.locationRadiation.size() <= 600))
+        && (!('character' in m) || (m.character is list && m.character.size() <= 6 && m.character.hasOnly(['Punzante', 'Quemante', 'Urente', 'Sordo', 'Opresivo', 'Eléctrico'])));
     }
 
     function isValidPhysicalExam(m) {
       return m is map
+        && m.size() <= 11
         && m.keys().hasOnly([
           'vitalPA', 'vitalFC', 'vitalFR', 'vitalSpO2', 'generalState',
           'skinPhanerogams', 'posture', 'volumeTrophism', 'localTemperature',
           'softTissues', 'edemaMeasurement'
         ])
-        && isOptStr(m, 'vitalPA', 40)
-        && isOptStr(m, 'vitalFC', 40)
-        && isOptStr(m, 'vitalFR', 40)
-        && isOptStr(m, 'vitalSpO2', 40)
-        && isOptStr(m, 'generalState', 400)
-        && isOptStr(m, 'skinPhanerogams', 400)
-        && isOptStr(m, 'posture', 500)
-        && isOptStr(m, 'volumeTrophism', 400)
-        && isOptStr(m, 'localTemperature', 120)
-        && isOptStr(m, 'softTissues', 500)
-        && isOptStr(m, 'edemaMeasurement', 400);
+        && (!('vitalPA' in m) || (m.vitalPA is string && m.vitalPA.size() <= 80))
+        && (!('posture' in m) || (m.posture is string && m.posture.size() <= 1200))
+        && (!('softTissues' in m) || (m.softTissues is string && m.softTissues.size() <= 1200));
     }
 
     function isValidNeuroMsk(m) {
       return m is map
+        && m.size() <= 13
         && m.keys().hasOnly([
           'romPassiveDegrees', 'romContralateralDegrees', 'endFeel', 'romEntries',
           'strengthNotes', 'strengthEntries', 'flexibility', 'neuroSensitivity',
@@ -253,21 +241,14 @@ service cloud.firestore {
         ])
         && (!('romPassiveDegrees' in m) || (m.romPassiveDegrees is number && m.romPassiveDegrees >= 0 && m.romPassiveDegrees <= 360))
         && (!('romContralateralDegrees' in m) || (m.romContralateralDegrees is number && m.romContralateralDegrees >= 0 && m.romContralateralDegrees <= 360))
-        && isOptStr(m, 'endFeel', 160)
         && (!('romEntries' in m) || (m.romEntries is list && m.romEntries.size() <= 15))
-        && isOptStr(m, 'strengthNotes', 500)
         && (!('strengthEntries' in m) || (m.strengthEntries is list && m.strengthEntries.size() <= 20))
-        && isOptStr(m, 'flexibility', 500)
-        && isOptStr(m, 'neuroSensitivity', 400)
-        && isOptStr(m, 'neuroReflexes', 400)
-        && isOptStr(m, 'neuroToneAshworth', 200)
-        && isOptStr(m, 'specialTests', 600)
-        && isOptStr(m, 'gaitAnalysis', 600)
-        && isOptStr(m, 'functionalNotes', 600);
+        && (!('specialTests' in m) || (m.specialTests is string && m.specialTests.size() <= 1500));
     }
 
     function isValidBodyCompositionMap(m) {
       return m is map
+        && m.size() <= 17
         && m.keys().hasOnly([
           'weightKg', 'heightCm', 'fatFreeMassKg', 'bodyScore',
           'bodyFatPercent', 'totalFatMassKg', 'visceralFatLevel',
@@ -275,23 +256,11 @@ service cloud.firestore {
           'proteinMassKg', 'proteinPercent', 'bodyWaterKg', 'bodyWaterPercent',
           'boneMineralMassKg', 'boneMineralPercent', 'notes'
         ])
-        && isOptNum(m, 'weightKg', 1, 350)
-        && isOptNum(m, 'heightCm', 30, 250)
-        && isOptNum(m, 'fatFreeMassKg', 1, 250)
-        && isOptNum(m, 'bodyScore', 0, 100)
-        && isOptNum(m, 'bodyFatPercent', 0, 80)
-        && isOptNum(m, 'totalFatMassKg', 0, 250)
-        && isOptNum(m, 'visceralFatLevel', 1, 60)
-        && isOptNum(m, 'muscleMassKg', 1, 200)
-        && isOptNum(m, 'musclePercent', 0, 100)
-        && isOptNum(m, 'skeletalMuscleMassKg', 1, 150)
-        && isOptNum(m, 'proteinMassKg', 0, 100)
-        && isOptNum(m, 'proteinPercent', 0, 50)
-        && isOptNum(m, 'bodyWaterKg', 1, 200)
-        && isOptNum(m, 'bodyWaterPercent', 0, 90)
-        && isOptNum(m, 'boneMineralMassKg', 0.1, 20)
-        && isOptNum(m, 'boneMineralPercent', 0, 25)
-        && isOptStr(m, 'notes', 400);
+        && (!('weightKg' in m) || (m.weightKg is number && m.weightKg >= 1 && m.weightKg <= 350))
+        && (!('heightCm' in m) || (m.heightCm is number && m.heightCm >= 30 && m.heightCm <= 250))
+        && (!('bodyScore' in m) || (m.bodyScore is number && m.bodyScore >= 0 && m.bodyScore <= 100))
+        && (!('bodyFatPercent' in m) || (m.bodyFatPercent is number && m.bodyFatPercent >= 0 && m.bodyFatPercent <= 80))
+        && (!('notes' in m) || (m.notes is string && m.notes.size() <= 800));
     }
 
     function isValidEvaluation(data, patientId) {
@@ -314,11 +283,11 @@ service cloud.firestore {
         && data.painRestEva is number && data.painRestEva >= 0 && data.painRestEva <= 10
         && data.painMovementEva is number && data.painMovementEva >= 0 && data.painMovementEva <= 10
         && data.romDegrees is number && data.romDegrees >= 0 && data.romDegrees <= 360
-        && data.romJointLabel is string && data.romJointLabel.size() >= 2 && data.romJointLabel.size() <= 80
+        && data.romJointLabel is string && data.romJointLabel.size() >= 2 && data.romJointLabel.size() <= 100
         && data.strengthDaniels is number && data.strengthDaniels >= 0 && data.strengthDaniels <= 5
-        && data.functionalTestName is string && data.functionalTestName.size() >= 2 && data.functionalTestName.size() <= 100
+        && data.functionalTestName is string && data.functionalTestName.size() >= 2 && data.functionalTestName.size() <= 140
         && data.functionalScore is number && data.functionalScore >= 0 && data.functionalScore <= 100
-        && data.clinicalSummary is string && data.clinicalSummary.size() >= 2 && data.clinicalSummary.size() <= 800
+        && data.clinicalSummary is string && data.clinicalSummary.size() >= 2 && data.clinicalSummary.size() <= 1500
         && (!('anamnesis' in data) || isValidAnamnesis(data.anamnesis))
         && (!('painAssessment' in data) || isValidPainAssessment(data.painAssessment))
         && (!('physicalExam' in data) || isValidPhysicalExam(data.physicalExam))
@@ -361,40 +330,16 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    function isValidJumpSeries(s, maxCm) {
-      return s is map
-        && s.keys().hasOnly([
-          'jump1Cm', 'jump1FlightMs',
-          'jump2Cm', 'jump2FlightMs',
-          'jump3Cm', 'jump3FlightMs',
-          'contactTimeMs'
-        ])
-        && isOptNum(s, 'jump1Cm', 1, maxCm)
-        && isOptNum(s, 'jump1FlightMs', 100, 1200)
-        && isOptNum(s, 'jump2Cm', 1, maxCm)
-        && isOptNum(s, 'jump2FlightMs', 100, 1200)
-        && isOptNum(s, 'jump3Cm', 1, maxCm)
-        && isOptNum(s, 'jump3FlightMs', 100, 1200)
-        && isOptNum(s, 'contactTimeMs', 80, 1000);
-    }
-
-    function isValidJumpProtocolData(p, maxCm) {
+    function isValidJumpProtocol(p) {
       return p is map
-        && p.keys().hasOnly([
-          'bipodal', 'left', 'right', 'dropHeightCm',
-          'videoId', 'videoUrl', 'videoName'
-        ])
-        && (!('bipodal' in p) || isValidJumpSeries(p.bipodal, maxCm))
-        && (!('left' in p) || isValidJumpSeries(p.left, maxCm))
-        && (!('right' in p) || isValidJumpSeries(p.right, maxCm))
-        && isOptNum(p, 'dropHeightCm', 5, 100)
-        && (!('videoId' in p) || isValidId(p.videoId))
-        && (!('videoUrl' in p) || (p.videoUrl is string && p.videoUrl.size() <= 500 && p.videoUrl.matches('^https://.*$')))
-        && isOptStr(p, 'videoName', 160);
+        && p.size() >= 1
+        && p.size() <= 7
+        && (!('videoUrl' in p) || (p.videoUrl is string && p.videoUrl.size() <= 500 && p.videoUrl.matches('^https://.*$')));
     }
 
     function isValidJumpProtocolsMap(protocols) {
       return protocols is map
+        && protocols.size() >= 1
         && protocols.size() <= 16
         && protocols.keys().hasOnly([
           'cmj_hip', 'cmj_free', 'rj3_hip', 'rj3_free',
@@ -402,22 +347,22 @@ service cloud.firestore {
           'sl_cmj_hip', 'sl_cmj_free', 'sl_rj3_hip', 'sl_rj3_free',
           'sl_dj_hip', 'sl_dj_free', 'sl_dj3_hip', 'sl_dj3_free'
         ])
-        && (!('cmj_hip' in protocols) || isValidJumpProtocolData(protocols.cmj_hip, 120))
-        && (!('cmj_free' in protocols) || isValidJumpProtocolData(protocols.cmj_free, 120))
-        && (!('rj3_hip' in protocols) || isValidJumpProtocolData(protocols.rj3_hip, 120))
-        && (!('rj3_free' in protocols) || isValidJumpProtocolData(protocols.rj3_free, 120))
-        && (!('dj_hip' in protocols) || isValidJumpProtocolData(protocols.dj_hip, 120))
-        && (!('dj_free' in protocols) || isValidJumpProtocolData(protocols.dj_free, 120))
-        && (!('dj3_hip' in protocols) || isValidJumpProtocolData(protocols.dj3_hip, 120))
-        && (!('dj3_free' in protocols) || isValidJumpProtocolData(protocols.dj3_free, 120))
-        && (!('sl_cmj_hip' in protocols) || isValidJumpProtocolData(protocols.sl_cmj_hip, 90))
-        && (!('sl_cmj_free' in protocols) || isValidJumpProtocolData(protocols.sl_cmj_free, 90))
-        && (!('sl_rj3_hip' in protocols) || isValidJumpProtocolData(protocols.sl_rj3_hip, 90))
-        && (!('sl_rj3_free' in protocols) || isValidJumpProtocolData(protocols.sl_rj3_free, 90))
-        && (!('sl_dj_hip' in protocols) || isValidJumpProtocolData(protocols.sl_dj_hip, 90))
-        && (!('sl_dj_free' in protocols) || isValidJumpProtocolData(protocols.sl_dj_free, 90))
-        && (!('sl_dj3_hip' in protocols) || isValidJumpProtocolData(protocols.sl_dj3_hip, 90))
-        && (!('sl_dj3_free' in protocols) || isValidJumpProtocolData(protocols.sl_dj3_free, 90));
+        && (!('cmj_hip' in protocols) || isValidJumpProtocol(protocols.cmj_hip))
+        && (!('cmj_free' in protocols) || isValidJumpProtocol(protocols.cmj_free))
+        && (!('rj3_hip' in protocols) || isValidJumpProtocol(protocols.rj3_hip))
+        && (!('rj3_free' in protocols) || isValidJumpProtocol(protocols.rj3_free))
+        && (!('dj_hip' in protocols) || isValidJumpProtocol(protocols.dj_hip))
+        && (!('dj_free' in protocols) || isValidJumpProtocol(protocols.dj_free))
+        && (!('dj3_hip' in protocols) || isValidJumpProtocol(protocols.dj3_hip))
+        && (!('dj3_free' in protocols) || isValidJumpProtocol(protocols.dj3_free))
+        && (!('sl_cmj_hip' in protocols) || isValidJumpProtocol(protocols.sl_cmj_hip))
+        && (!('sl_cmj_free' in protocols) || isValidJumpProtocol(protocols.sl_cmj_free))
+        && (!('sl_rj3_hip' in protocols) || isValidJumpProtocol(protocols.sl_rj3_hip))
+        && (!('sl_rj3_free' in protocols) || isValidJumpProtocol(protocols.sl_rj3_free))
+        && (!('sl_dj_hip' in protocols) || isValidJumpProtocol(protocols.sl_dj_hip))
+        && (!('sl_dj_free' in protocols) || isValidJumpProtocol(protocols.sl_dj_free))
+        && (!('sl_dj3_hip' in protocols) || isValidJumpProtocol(protocols.sl_dj3_hip))
+        && (!('sl_dj3_free' in protocols) || isValidJumpProtocol(protocols.sl_dj3_free));
     }
 
     function isValidJumpAssessment(data, patientId) {
@@ -440,39 +385,55 @@ service cloud.firestore {
         && isValidId(data.kinesiologistId)
         && data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && (!('protocols' in data) || isValidJumpProtocolsMap(data.protocols))
-        && isOptNum(data, 'cmjStandardCm', 1, 120)
-        && isOptNum(data, 'cmjStandardFlightMs', 100, 1200)
-        && isOptNum(data, 'abalakovCm', 1, 120)
-        && isOptNum(data, 'abalakovFlightMs', 100, 1200)
-        && isOptNum(data, 'slCmjLeftCm', 1, 90)
-        && isOptNum(data, 'slCmjLeftFlightMs', 100, 1200)
-        && isOptNum(data, 'slCmjRightCm', 1, 90)
-        && isOptNum(data, 'slCmjRightFlightMs', 100, 1200)
-        && isOptNum(data, 'rjJump1Cm', 1, 120)
-        && isOptNum(data, 'rjJump1FlightMs', 100, 1200)
-        && isOptNum(data, 'rjJump2Cm', 1, 120)
-        && isOptNum(data, 'rjJump2FlightMs', 100, 1200)
-        && isOptNum(data, 'rjJump3Cm', 1, 120)
-        && isOptNum(data, 'rjJump3FlightMs', 100, 1200)
-        && isOptNum(data, 'rjAvgContactTimeMs', 80, 1000)
+        && isOptNum(data, 'cmjStandardCm', 0.5, 120)
+        && isOptNum(data, 'abalakovCm', 0.5, 120)
+        && isOptNum(data, 'slCmjLeftCm', 0.5, 90)
+        && isOptNum(data, 'slCmjRightCm', 0.5, 90)
+        && isOptNum(data, 'rjJump1Cm', 0.5, 120)
+        && isOptNum(data, 'rjAvgContactTimeMs', 50, 1200)
         && (
           ('protocols' in data && data.protocols.size() >= 1) ||
           ('cmjStandardCm' in data) ||
-          ('cmjStandardFlightMs' in data) ||
           ('abalakovCm' in data) ||
-          ('abalakovFlightMs' in data) ||
           ('slCmjLeftCm' in data) ||
-          ('slCmjLeftFlightMs' in data) ||
           ('slCmjRightCm' in data) ||
-          ('slCmjRightFlightMs' in data) ||
-          ('rjJump1Cm' in data) ||
-          ('rjJump1FlightMs' in data) ||
-          ('rjJump2Cm' in data) ||
-          ('rjJump2FlightMs' in data) ||
-          ('rjJump3Cm' in data) ||
-          ('rjJump3FlightMs' in data)
+          ('rjJump1Cm' in data)
         )
         && isOptStr(data, 'notes', 400)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidJumpVideoMeta(data, patientId, videoId) {
+      return data.keys().hasAll([
+          'patientId', 'kinesiologistId', 'videoId', 'fileName',
+          'mimeType', 'sizeBytes', 'chunkCount', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'patientId', 'kinesiologistId', 'videoId', 'fileName',
+          'mimeType', 'sizeBytes', 'chunkCount', 'createdAt'
+        ])
+        && isValidId(data.patientId) && data.patientId == patientId
+        && isValidId(data.kinesiologistId)
+        && isValidId(data.videoId) && data.videoId == videoId
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 140
+        && data.mimeType is string && data.mimeType == 'video/mp4'
+        && data.sizeBytes is number && data.sizeBytes >= 1 && data.sizeBytes <= 12582912
+        && data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 22
+        && data.createdAt is timestamp;
+    }
+
+    function isValidJumpVideoChunk(data, patientId, videoId) {
+      return data.keys().hasAll([
+          'patientId', 'kinesiologistId', 'videoId', 'index', 'data', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'patientId', 'kinesiologistId', 'videoId', 'index', 'data', 'createdAt'
+        ])
+        && isValidId(data.patientId) && data.patientId == patientId
+        && isValidId(data.kinesiologistId)
+        && isValidId(data.videoId) && data.videoId == videoId
+        && data.index is number && data.index >= 0 && data.index <= 21
+        && data.data is bytes && data.data.size() >= 1 && data.data.size() <= 700000
         && data.createdAt is timestamp;
     }
 
@@ -754,7 +715,7 @@ service cloud.firestore {
         isAdmin()
       );
 
-      allow create: if isVerified()
+      allow create: if isAdmin()
         && isValidId(patientId)
         && isValidPatient(incoming())
         && incoming().kinesiologistId == request.auth.uid
@@ -1046,6 +1007,81 @@ service cloud.firestore {
           && isValidId(patientId)
           && isValidId(recordId)
           && (isPatientOwner(getPatientDoc(patientId).data) || isAdmin());
+      }
+
+      // --- Subcollection: Cloud-Synced Jump Videos (Chunked H.264 MP4, Master Gate) ---
+      match /jumpVideos/{videoId} {
+        allow get: if isSignedIn()
+          && isValidId(patientId)
+          && isValidId(videoId)
+          && (
+            isAdmin() ||
+            isPatientOwner(getPatientDoc(patientId).data) ||
+            isLinkedPatient(patientId, getPatientDoc(patientId).data)
+          );
+
+        allow list: if isVerified()
+          && isValidId(patientId)
+          && resource.data.patientId == patientId
+          && (
+            isAdmin() ||
+            isPatientOwner(getPatientDoc(patientId).data)
+          );
+
+        allow create: if isVerified()
+          && isValidId(patientId)
+          && isValidId(videoId)
+          && isValidJumpVideoMeta(incoming(), patientId, videoId)
+          && incoming().kinesiologistId == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/patients/$(patientId))
+          && (isPatientOwner(getPatientDoc(patientId).data) || isAdmin());
+
+        allow update: if false;
+
+        allow delete: if isVerified()
+          && isValidId(patientId)
+          && isValidId(videoId)
+          && (isPatientOwner(getPatientDoc(patientId).data) || isAdmin());
+
+        match /chunks/{chunkId} {
+          allow get: if isSignedIn()
+            && isValidId(patientId)
+            && isValidId(videoId)
+            && isValidId(chunkId)
+            && (
+              isAdmin() ||
+              isPatientOwner(getPatientDoc(patientId).data) ||
+              isLinkedPatient(patientId, getPatientDoc(patientId).data)
+            );
+
+          allow list: if isVerified()
+            && isValidId(patientId)
+            && isValidId(videoId)
+            && resource.data.patientId == patientId
+            && (
+              isAdmin() ||
+              isPatientOwner(getPatientDoc(patientId).data)
+            );
+
+          allow create: if isVerified()
+            && isValidId(patientId)
+            && isValidId(videoId)
+            && isValidId(chunkId)
+            && isValidJumpVideoChunk(incoming(), patientId, videoId)
+            && incoming().kinesiologistId == request.auth.uid
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/patients/$(patientId))
+            && (isPatientOwner(getPatientDoc(patientId).data) || isAdmin());
+
+          allow update: if false;
+
+          allow delete: if isVerified()
+            && isValidId(patientId)
+            && isValidId(videoId)
+            && isValidId(chunkId)
+            && (isPatientOwner(getPatientDoc(patientId).data) || isAdmin());
+        }
       }
 
       // --- Subcollection: Patient Workout Logs (Master Gate) ---

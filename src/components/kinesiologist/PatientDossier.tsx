@@ -66,6 +66,7 @@ import {
   describeRpeLevel,
   describeWellnessStatus,
   formatBirthDateDisplayEs,
+  formatClinicalSaveError,
   formatIsoDate,
   formatLitersEs,
   formatShortDateEs,
@@ -170,6 +171,8 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
     try {
       await regeneratePatientAccessCode(patient.id);
       setAccessLinkCopied(false);
+    } catch (error) {
+      console.error('Error regenerating patient access code:', error);
     } finally {
       setRegeneratingCode(false);
     }
@@ -290,8 +293,8 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
     [patient.weightKg, patient.heightCm],
   );
   const liveEditedBmi = useMemo(() => {
-    const w = weightInput.trim() === '' ? undefined : Number(weightInput);
-    const h = heightInput.trim() === '' ? undefined : Number(heightInput);
+    const w = weightInput.trim() === '' ? undefined : Number(weightInput.trim().replace(',', '.'));
+    const h = heightInput.trim() === '' ? undefined : Number(heightInput.trim().replace(',', '.'));
     return calculateBmi(w, h);
   }, [weightInput, heightInput]);
 
@@ -334,8 +337,8 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
 
   const handleSaveBodyMetrics = async (e: React.FormEvent) => {
     e.preventDefault();
-    const wTrim = weightInput.trim();
-    const hTrim = heightInput.trim();
+    const wTrim = weightInput.trim().replace(',', '.');
+    const hTrim = heightInput.trim().replace(',', '.');
     if (!wTrim || !hTrim) {
       setBodyMetricsError('Ingresa peso (kg) y estatura (cm) para calcular el IMC.');
       return;
@@ -351,11 +354,17 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
       return;
     }
     setBodyMetricsError(null);
-    await updatePatient(patient.id, {
-      weightKg: Math.round(w * 10) / 10,
-      heightCm: Math.round(h * 10) / 10,
-    });
-    setEditingBodyMetrics(false);
+    try {
+      await updatePatient(patient.id, {
+        weightKg: Math.round(w * 10) / 10,
+        heightCm: Math.round(h * 10) / 10,
+      });
+      setEditingBodyMetrics(false);
+    } catch (error) {
+      setBodyMetricsError(
+        formatClinicalSaveError(error, 'No se pudo actualizar el peso y estatura.'),
+      );
+    }
   };
 
   // --- New Reminder Form ---
@@ -380,17 +389,23 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
       return;
     }
     setRemError(null);
-    await addReminder(patient.id, {
-      title: remTitle.trim(),
-      time: remTime,
-      days: remDays,
-      location: remLocation,
-      message: remMessage.trim(),
-      enabled: true,
-    });
-    setRemTitle('');
-    setRemMessage('');
-    setShowRemForm(false);
+    try {
+      await addReminder(patient.id, {
+        title: remTitle.trim(),
+        time: remTime,
+        days: remDays,
+        location: remLocation,
+        message: remMessage.trim(),
+        enabled: true,
+      });
+      setRemTitle('');
+      setRemMessage('');
+      setShowRemForm(false);
+    } catch (error) {
+      setRemError(
+        formatClinicalSaveError(error, 'No se pudo guardar el recordatorio. Intenta nuevamente.'),
+      );
+    }
   };
 
   const toggleDayInForm = (day: DayShort) => {
@@ -433,7 +448,7 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
   };
 
   const todayModalDurationNum = useMemo(() => {
-    const trimmed = todaySessionDuration.trim();
+    const trimmed = todaySessionDuration.trim().replace(',', '.');
     if (!trimmed) return undefined;
     const num = Number(trimmed);
     return Number.isFinite(num) ? num : undefined;
@@ -450,13 +465,15 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
 
   const handleSaveTodaySession = async (e: React.FormEvent) => {
     e.preventDefault();
-    const durationNum = todaySessionDuration.trim() ? Number(todaySessionDuration) : NaN;
+    const durationNum = todaySessionDuration.trim()
+      ? Number(todaySessionDuration.trim().replace(',', '.'))
+      : NaN;
     if (!Number.isFinite(durationNum) || durationNum < 5 || durationNum > 240) {
       setTodaySessionError('Ingresa un tiempo de trabajo válido entre 5 y 240 minutos.');
       return;
     }
 
-    const painNum = Number(todaySessionPainEva);
+    const painNum = Number(todaySessionPainEva.trim().replace(',', '.'));
     const cleanedTherapies = todaySessionTherapies.map((t) => t.trim()).filter(Boolean);
     const sessionNum = todayEvolution?.sessionNumber ?? nextSessionNumber;
 
@@ -512,6 +529,10 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
           : `Sesión de hoy guardada (${roundedDuration} min) · La carga interna se generará automáticamente cuando el paciente responda su RPE hoy.`,
       );
       window.setTimeout(() => setTodaySessionNotice(null), 6000);
+    } catch (error) {
+      setTodaySessionError(
+        formatClinicalSaveError(error, 'No se pudo guardar la sesión de hoy. Intenta nuevamente.'),
+      );
     } finally {
       setIsSavingTodaySession(false);
     }

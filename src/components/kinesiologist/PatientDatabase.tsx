@@ -14,6 +14,7 @@ import {
   calculateAgeFromBirthDate,
   calculateBmi,
   describeEvaSeverity,
+  formatClinicalSaveError,
   formatIsoDate,
   formatTreatmentAreasSummary,
   generateAccessCode,
@@ -73,8 +74,10 @@ export function PatientDatabase({
     () => calculateAgeFromBirthDate(birthDate, todayIso),
     [birthDate, todayIso],
   );
-  const parsedWeightKg = weightKg.trim() === '' ? undefined : Number(weightKg);
-  const parsedHeightCm = heightCm.trim() === '' ? undefined : Number(heightCm);
+  const parsedWeightKg =
+    weightKg.trim() === '' ? undefined : Number(weightKg.trim().replace(',', '.'));
+  const parsedHeightCm =
+    heightCm.trim() === '' ? undefined : Number(heightCm.trim().replace(',', '.'));
   const computedFormBmi = useMemo(
     () => calculateBmi(parsedWeightKg, parsedHeightCm),
     [parsedWeightKg, parsedHeightCm],
@@ -181,6 +184,10 @@ export function PatientDatabase({
       resetForm();
       onCloseCreateModal();
       onSelectPatient(created.id);
+    } catch (error) {
+      setFormError(
+        formatClinicalSaveError(error, 'No se pudo registrar el paciente. Intenta nuevamente.'),
+      );
     } finally {
       setSubmitting(false);
     }

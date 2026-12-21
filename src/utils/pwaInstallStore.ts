@@ -91,11 +91,14 @@ export function detectBrowserEnvironment(): BrowserEnvironmentInfo {
 export function buildAndroidChromeIntentUrl(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
-    const scheme = parsed.protocol.replace(':', '') || 'https';
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '';
+    }
+    const scheme = parsed.protocol.replace(':', '');
     const pathAndQuery = `${parsed.host}${parsed.pathname}${parsed.search}${parsed.hash}`;
     return `intent://${pathAndQuery}#Intent;scheme=${scheme};package=com.android.chrome;end`;
   } catch {
-    return rawUrl;
+    return '';
   }
 }
 

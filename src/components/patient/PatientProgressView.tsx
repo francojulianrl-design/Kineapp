@@ -1428,6 +1428,7 @@ export function PatientProgressView({ patient }: PatientProgressViewProps) {
       {/* Jump Protocol Detail + MP4 Video Player Modal */}
       {selectedJumpProtocolId && (
         <JumpDetailModal
+          patientId={patient.id}
           protocolId={selectedJumpProtocolId}
           records={jumpRecords}
           onClose={() => setSelectedJumpProtocolId(null)}

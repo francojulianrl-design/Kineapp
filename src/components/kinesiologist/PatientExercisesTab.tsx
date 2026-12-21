@@ -20,6 +20,7 @@ import type {
 } from '../../types/clinical';
 import {
   buildMonthlyCalendarGrid,
+  formatClinicalSaveError,
   formatFullDateEs,
   formatIsoDate,
   formatMonthYearEs,
@@ -179,25 +180,31 @@ export function PatientExercisesTab({
       return;
     }
     setExError(null);
-    await onAddExercise({
-      title: exTitle.trim(),
-      location: exLocation,
-      category: exCategory.trim(),
-      sets: Number(exSets),
-      reps: exReps.trim(),
-      restSeconds: Number(exRest),
-      load: exLoad.trim(),
-      frequency: exFreq.trim(),
-      tips: exTips.trim(),
-      caution: exCaution.trim(),
-      scheduledDates: [],
-      active: true,
-    });
-    setExTitle('');
-    setExCategory('');
-    setExTips('');
-    setExCaution('');
-    setShowExForm(false);
+    try {
+      await onAddExercise({
+        title: exTitle.trim(),
+        location: exLocation,
+        category: exCategory.trim(),
+        sets: Number(exSets),
+        reps: exReps.trim(),
+        restSeconds: Number(exRest),
+        load: exLoad.trim(),
+        frequency: exFreq.trim(),
+        tips: exTips.trim(),
+        caution: exCaution.trim(),
+        scheduledDates: [],
+        active: true,
+      });
+      setExTitle('');
+      setExCategory('');
+      setExTips('');
+      setExCaution('');
+      setShowExForm(false);
+    } catch (error) {
+      setExError(
+        formatClinicalSaveError(error, 'No se pudo guardar el ejercicio. Intenta nuevamente.'),
+      );
+    }
   };
 
   const blockedCountInMonth = useMemo(() => {

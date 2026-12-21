@@ -796,6 +796,98 @@
         "createdAt"
       ]
     },
+    "JumpVideoMeta": {
+      "title": "JumpVideoMeta",
+      "description": "Metadata manifest for a cloud-synced web H.264 MP4 jump video stored as bounded binary chunks.",
+      "type": "object",
+      "properties": {
+        "patientId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kinesiologistId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "videoId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["video/mp4"]
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "chunkCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "patientId",
+        "kinesiologistId",
+        "videoId",
+        "fileName",
+        "mimeType",
+        "sizeBytes",
+        "chunkCount",
+        "createdAt"
+      ]
+    },
+    "JumpVideoChunk": {
+      "title": "JumpVideoChunk",
+      "description": "Bounded binary chunk (<= 600 KB) of a cloud-synced jump MP4 video.",
+      "type": "object",
+      "properties": {
+        "patientId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kinesiologistId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "videoId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "index": {
+          "type": "number"
+        },
+        "data": {
+          "type": "string",
+          "format": "byte"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "patientId",
+        "kinesiologistId",
+        "videoId",
+        "index",
+        "data",
+        "createdAt"
+      ]
+    },
     "DailyCheckIn": {
       "title": "DailyCheckIn",
       "description": "Daily patient readiness check-in storing Wellness test (5-25), Borg CR-10 RPE (1-10), and daily hydration intake (ml).",
@@ -959,6 +1051,14 @@
     "/patients/{patientId}/jumpAssessments/{recordId}": {
       "schema": { "$ref": "#/entities/JumpAssessmentRecord" },
       "description": "Neuromuscular jump assessments (16 Bipodal and Unipodal protocols + MP4 video metadata) for a patient."
+    },
+    "/patients/{patientId}/jumpVideos/{videoId}": {
+      "schema": { "$ref": "#/entities/JumpVideoMeta" },
+      "description": "Metadata manifest for a cloud-synced H.264 MP4 jump video accessible on all devices."
+    },
+    "/patients/{patientId}/jumpVideos/{videoId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/JumpVideoChunk" },
+      "description": "Bounded binary chunk (<= 600 KB) belonging to a cloud-synced jump video."
     },
     "/patients/{patientId}/workoutLogs/{logId}": {
       "schema": { "$ref": "#/entities/WorkoutLog" },

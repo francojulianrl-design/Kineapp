@@ -20,6 +20,7 @@ import {
   buildExercisesByDateMap,
   buildMonthlyCalendarGrid,
   describeEvaSeverity,
+  formatClinicalSaveError,
   formatFullDateEs,
   formatMonthYearEs,
   formatShortDateEs,
@@ -208,23 +209,30 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
       return;
     }
 
-    await logWorkout(patient.id, {
-      exerciseId: checkingExercise.id,
-      exerciseTitle: checkingExercise.title,
-      date: logTargetDate,
-      location: logLocation,
-      painEva: logPain,
-      rpe: logRpe,
-      completedSets: logSets,
-      notes: logNotes.trim(),
-    });
+    setLogError(null);
+    try {
+      await logWorkout(patient.id, {
+        exerciseId: checkingExercise.id,
+        exerciseTitle: checkingExercise.title,
+        date: logTargetDate,
+        location: logLocation,
+        painEva: logPain,
+        rpe: logRpe,
+        completedSets: logSets,
+        notes: logNotes.trim(),
+      });
 
-    const title = checkingExercise.title;
-    setCheckingExercise(null);
-    setJustLoggedBanner(
-      `Registraste "${title}" (EVA ${logPain}/10 · RPE ${logRpe}/10). Tu kinesiólogo ya puede ver tu avance.`,
-    );
-    window.setTimeout(() => setJustLoggedBanner(null), 5000);
+      const title = checkingExercise.title;
+      setCheckingExercise(null);
+      setJustLoggedBanner(
+        `Registraste "${title}" (EVA ${logPain}/10 · RPE ${logRpe}/10). Tu kinesiólogo ya puede ver tu avance.`,
+      );
+      window.setTimeout(() => setJustLoggedBanner(null), 5000);
+    } catch (error) {
+      setLogError(
+        formatClinicalSaveError(error, 'No se pudo registrar tu ejercicio. Intenta nuevamente.'),
+      );
+    }
   };
 
   const painSev = describeEvaSeverity(logPain);

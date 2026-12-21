@@ -28,6 +28,7 @@ import {
   describeInternalLoadZone,
   describeRpeLevel,
   describeWellnessStatus,
+  formatClinicalSaveError,
   formatLitersEs,
   formatShortDateEs,
   getCheckInForDate,
@@ -235,10 +236,16 @@ export function DailyReadinessPanel({ patient, todayIso }: DailyReadinessPanelPr
     const nextMl = Math.max(0, Math.min(10000, waterMl + deltaMl));
     if (nextMl === waterMl) return;
     setFormError(null);
-    await upsertDailyCheckIn(patient.id, todayIso, {
-      waterMl: nextMl,
-      waterGoalMl,
-    });
+    try {
+      await upsertDailyCheckIn(patient.id, todayIso, {
+        waterMl: nextMl,
+        waterGoalMl,
+      });
+    } catch (error) {
+      setFormError(
+        formatClinicalSaveError(error, 'No se pudo actualizar tu hidratación. Intenta nuevamente.'),
+      );
+    }
   };
 
   const handleSaveWellness = async () => {
@@ -257,13 +264,19 @@ export function DailyReadinessPanel({ patient, todayIso }: DailyReadinessPanelPr
       return;
     }
     setFormError(null);
-    await upsertDailyCheckIn(patient.id, todayIso, {
-      wellness: wellnessDraft,
-      waterGoalMl,
-    });
-    setActiveModal(null);
-    setWellnessSavedNotice(true);
-    window.setTimeout(() => setWellnessSavedNotice(false), 4500);
+    try {
+      await upsertDailyCheckIn(patient.id, todayIso, {
+        wellness: wellnessDraft,
+        waterGoalMl,
+      });
+      setActiveModal(null);
+      setWellnessSavedNotice(true);
+      window.setTimeout(() => setWellnessSavedNotice(false), 4500);
+    } catch (error) {
+      setFormError(
+        formatClinicalSaveError(error, 'No se pudo guardar tu bienestar de hoy. Intenta nuevamente.'),
+      );
+    }
   };
 
   const handleSaveRpe = async () => {
@@ -282,13 +295,19 @@ export function DailyReadinessPanel({ patient, todayIso }: DailyReadinessPanelPr
       return;
     }
     setFormError(null);
-    await upsertDailyCheckIn(patient.id, todayIso, {
-      rpe: rpeDraft,
-      waterGoalMl,
-    });
-    setActiveModal(null);
-    setRpeSavedNotice(true);
-    window.setTimeout(() => setRpeSavedNotice(false), 4500);
+    try {
+      await upsertDailyCheckIn(patient.id, todayIso, {
+        rpe: rpeDraft,
+        waterGoalMl,
+      });
+      setActiveModal(null);
+      setRpeSavedNotice(true);
+      window.setTimeout(() => setRpeSavedNotice(false), 4500);
+    } catch (error) {
+      setFormError(
+        formatClinicalSaveError(error, 'No se pudo guardar tu RPE de hoy. Intenta nuevamente.'),
+      );
+    }
   };
 
   const glassesCount = Math.round(waterMl / 250);

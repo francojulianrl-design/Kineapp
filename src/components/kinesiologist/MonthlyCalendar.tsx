@@ -22,6 +22,7 @@ import type {
 } from '../../types/clinical';
 import {
   buildMonthlyCalendarGrid,
+  formatClinicalSaveError,
   formatFullDateEs,
   formatIsoDate,
   formatMonthYearEs,
@@ -269,6 +270,10 @@ export function MonthlyCalendar({ onOpenPatient }: MonthlyCalendarProps) {
         setModalityFilter('Todas');
       }
       setShowModal(false);
+    } catch (error) {
+      setFormError(
+        formatClinicalSaveError(error, 'No se pudo guardar el agendamiento. Intenta nuevamente.'),
+      );
     } finally {
       setIsSubmitting(false);
     }

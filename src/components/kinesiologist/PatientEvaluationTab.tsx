@@ -122,6 +122,27 @@ function parseOptionalNumber(raw: string): number | undefined {
   return Number.isFinite(num) ? num : Number.NaN;
 }
 
+function parseRequiredNumber(raw: string): number {
+  const trimmed = raw.trim().replace(',', '.');
+  if (trimmed === '') return Number.NaN;
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? num : Number.NaN;
+}
+
+function formatEvaluationSaveError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  if (raw.includes('Missing or insufficient permissions') || raw.includes('permission-denied')) {
+    return 'No se pudo guardar la evaluación por permisos o validación de datos. Verifica que tu sesión de kinesiólogo esté activa y que todos los campos numéricos estén dentro de rango.';
+  }
+  if (raw.includes('unavailable') || raw.includes('offline') || raw.includes('network')) {
+    return 'Sin conexión con la base de datos en la nube. Revisa tu internet e intenta guardar nuevamente.';
+  }
+  if (raw.trim().length > 0 && !raw.trim().startsWith('{')) {
+    return raw;
+  }
+  return 'Ocurrió un error al guardar la evaluación clínica. Revisa los datos e intenta nuevamente.';
+}
+
 function formatBodyMetric(value: number | undefined, suffix: string, decimals = 1): string {
   if (value === undefined || !Number.isFinite(value)) return '—';
   const formatted = decimals === 0 ? String(Math.round(value)) : value.toFixed(decimals);
@@ -401,13 +422,16 @@ export function PatientEvaluationTab({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedPainRest = parseRequiredNumber(painRestEva);
+    const parsedPainMove = parseRequiredNumber(painMovementEva);
     const parsedPainWorst = parseOptionalNumber(painWorstEva);
+    const parsedFunctionalScore = parseRequiredNumber(functionalScore);
 
     const parsedRomEntries: RomJointEntry[] = romRows.map((row, idx) => ({
       id: row.id,
       jointLabel:
         row.jointLabel.trim() || (romRows.length === 1 && idx === 0 ? 'Segmento evaluado' : ''),
-      activeDegrees: Number(row.activeDegrees),
+      activeDegrees: parseRequiredNumber(row.activeDegrees),
       passiveDegrees: parseOptionalNumber(row.passiveDegrees),
       contralateralDegrees: parseOptionalNumber(row.contralateralDegrees),
       endFeel: row.endFeel.trim() || undefined,
@@ -422,11 +446,11 @@ export function PatientEvaluationTab({
       id: row.id,
       muscle: row.muscle.trim(),
       side: row.side,
-      daniels: Number(row.daniels),
+      daniels: parseRequiredNumber(row.daniels),
       dynamometry: row.dynamometry.trim() || undefined,
     }));
 
-    const primaryDaniels = Number(strengthRows[0]?.daniels ?? 4);
+    const primaryDaniels = parseRequiredNumber(strengthRows[0]?.daniels ?? '4');
 
     const effectiveSummary =
       clinicalSummary.trim() ||
@@ -460,8 +484,8 @@ export function PatientEvaluationTab({
 
     const err = validateEvaluationInput({
       date: evalDate,
-      painRestEva: Number(painRestEva),
-      painMovementEva: Number(painMovementEva),
+      painRestEva: parsedPainRest,
+      painMovementEva: parsedPainMove,
       painWorstEva: parsedPainWorst,
       romDegrees: primaryRom.activeDegrees,
       romPassiveDegrees: primaryRom.passiveDegrees,
@@ -471,7 +495,7 @@ export function PatientEvaluationTab({
       strengthDaniels: primaryDaniels,
       strengthEntries: parsedStrengthEntries.length > 0 ? parsedStrengthEntries : undefined,
       functionalTestName,
-      functionalScore: Number(functionalScore),
+      functionalScore: parsedFunctionalScore,
       clinicalSummary: effectiveSummary,
       bodyComposition: hasBodyCompInput ? bodyComposition : undefined,
     });
@@ -560,13 +584,13 @@ export function PatientEvaluationTab({
       await onAddEvaluation({
         date: evalDate,
         type: evalType,
-        painRestEva: Number(painRestEva),
-        painMovementEva: Number(painMovementEva),
+        painRestEva: parsedPainRest,
+        painMovementEva: parsedPainMove,
         romDegrees: primaryRom.activeDegrees,
         romJointLabel: primaryRom.jointLabel,
         strengthDaniels: primaryDaniels,
         functionalTestName: functionalTestName.trim(),
-        functionalScore: Number(functionalScore),
+        functionalScore: parsedFunctionalScore,
         clinicalSummary: effectiveSummary,
         anamnesis: hasAnyValue(anamnesis) ? anamnesis : undefined,
         painAssessment: hasAnyValue(painAssessment) ? painAssessment : undefined,
@@ -576,6 +600,8 @@ export function PatientEvaluationTab({
       });
       resetFormFields();
       setShowForm(false);
+    } catch (saveError) {
+      setEvalError(formatEvaluationSaveError(saveError));
     } finally {
       setIsSaving(false);
     }

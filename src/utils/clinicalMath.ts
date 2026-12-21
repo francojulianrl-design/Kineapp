@@ -798,7 +798,7 @@ export function validateEvaluationInput(input: {
   ) {
     return 'El ROM contralateral debe estar entre 0° y 360°.';
   }
-  if (input.romJointLabel.trim().length < 2 || input.romJointLabel.trim().length > 80) {
+  if (input.romJointLabel.trim().length < 2 || input.romJointLabel.trim().length > 100) {
     return 'Indica la articulación / movimiento evaluado (ej. Flexión rodilla).';
   }
   if (input.romEntries) {
@@ -806,8 +806,8 @@ export function validateEvaluationInput(input: {
       return 'Puedes registrar hasta 15 mediciones de ROM por evaluación.';
     }
     for (const entry of input.romEntries) {
-      if (entry.jointLabel.trim().length < 2 || entry.jointLabel.trim().length > 80) {
-        return 'Cada articulación agregada en ROM debe tener un nombre válido (2 a 80 caracteres).';
+      if (entry.jointLabel.trim().length < 2 || entry.jointLabel.trim().length > 100) {
+        return 'Cada articulación agregada en ROM debe tener un nombre válido (2 a 100 caracteres).';
       }
       if (!Number.isFinite(entry.activeDegrees) || entry.activeDegrees < 0 || entry.activeDegrees > 360) {
         return `El ROM activo de "${entry.jointLabel.trim()}" debe estar entre 0° y 360°.`;
@@ -844,14 +844,14 @@ export function validateEvaluationInput(input: {
       }
     }
   }
-  if (input.functionalTestName.trim().length < 2 || input.functionalTestName.trim().length > 100) {
+  if (input.functionalTestName.trim().length < 2 || input.functionalTestName.trim().length > 140) {
     return 'Indica el nombre del test funcional aplicado.';
   }
   if (!Number.isFinite(input.functionalScore) || input.functionalScore < 0 || input.functionalScore > 100) {
     return 'El puntaje funcional debe estar entre 0 y 100%.';
   }
-  if (input.clinicalSummary.trim().length < 2 || input.clinicalSummary.trim().length > 800) {
-    return 'Agrega una conclusión clínica para la evaluación.';
+  if (input.clinicalSummary.trim().length < 2 || input.clinicalSummary.trim().length > 1500) {
+    return 'Agrega una conclusión clínica para la evaluación (2 a 1500 caracteres).';
   }
   if (input.bodyComposition) {
     const bcErr = validateOptionalBodyCompositionFields(input.bodyComposition);
@@ -2733,8 +2733,12 @@ export function sanitizeJumpProtocols(
       typeof raw.dropHeightCm === 'number' && Number.isFinite(raw.dropHeightCm)
         ? Math.round(raw.dropHeightCm * 10) / 10
         : undefined;
-    const videoId = raw.videoId?.trim() ? raw.videoId.trim().slice(0, 128) : undefined;
-    const videoUrl = raw.videoUrl?.trim() ? raw.videoUrl.trim().slice(0, 500) : undefined;
+    const rawVideoId = raw.videoId?.trim() ?? '';
+    const videoId =
+      rawVideoId && /^[a-zA-Z0-9_-]{1,128}$/.test(rawVideoId) ? rawVideoId : undefined;
+    const rawVideoUrl = raw.videoUrl?.trim() ?? '';
+    const videoUrl =
+      rawVideoUrl && rawVideoUrl.startsWith('https://') ? rawVideoUrl.slice(0, 500) : undefined;
     const videoName = raw.videoName?.trim() ? raw.videoName.trim().slice(0, 160) : undefined;
 
     if (!bipodal && !left && !right && !videoId && !videoUrl) continue;
@@ -2874,27 +2878,30 @@ export function validateJumpAssessmentInput(input: {
   ): string | null => {
     if (val === undefined) return null;
     if (!Number.isFinite(val) || val < min || val > max) {
+      if (unit === 'ms' && Number.isFinite(val) && val > 0 && val < min) {
+        return `${label} debe estar en milisegundos (${min}–${max} ms). Si lo mediste en segundos, multiplícalo por 1000 (ej. 0,48 s = 480 ms).`;
+      }
       return `${label} debe estar entre ${min} y ${max} ${unit}.`;
     }
     return null;
   };
 
   const checks = [
-    rangeCheck(input.cmjStandardCm, 'CMJ estándar (altura)', 1, 120, 'cm'),
-    rangeCheck(input.cmjStandardFlightMs, 'CMJ estándar (tiempo de vuelo)', 100, 1200, 'ms'),
-    rangeCheck(input.abalakovCm, 'CMJ brazos libres / Abalakov (altura)', 1, 120, 'cm'),
-    rangeCheck(input.abalakovFlightMs, 'CMJ brazos libres / Abalakov (tiempo de vuelo)', 100, 1200, 'ms'),
-    rangeCheck(input.slCmjLeftCm, 'CMJ Unipodal izquierdo (altura)', 1, 90, 'cm'),
-    rangeCheck(input.slCmjLeftFlightMs, 'CMJ Unipodal izquierdo (tiempo de vuelo)', 100, 1200, 'ms'),
-    rangeCheck(input.slCmjRightCm, 'CMJ Unipodal derecho (altura)', 1, 90, 'cm'),
-    rangeCheck(input.slCmjRightFlightMs, 'CMJ Unipodal derecho (tiempo de vuelo)', 100, 1200, 'ms'),
-    rangeCheck(input.rjJump1Cm, 'Salto repetido #1 (altura)', 1, 120, 'cm'),
-    rangeCheck(input.rjJump1FlightMs, 'Salto repetido #1 (tiempo de vuelo)', 100, 1200, 'ms'),
-    rangeCheck(input.rjJump2Cm, 'Salto repetido #2 (altura)', 1, 120, 'cm'),
-    rangeCheck(input.rjJump2FlightMs, 'Salto repetido #2 (tiempo de vuelo)', 100, 1200, 'ms'),
-    rangeCheck(input.rjJump3Cm, 'Salto repetido #3 (altura)', 1, 120, 'cm'),
-    rangeCheck(input.rjJump3FlightMs, 'Salto repetido #3 (tiempo de vuelo)', 100, 1200, 'ms'),
-    rangeCheck(input.rjAvgContactTimeMs, 'Tiempo de contacto promedio', 80, 1000, 'ms'),
+    rangeCheck(input.cmjStandardCm, 'CMJ estándar (altura)', 0.5, 120, 'cm'),
+    rangeCheck(input.cmjStandardFlightMs, 'CMJ estándar (tiempo de vuelo)', 50, 1500, 'ms'),
+    rangeCheck(input.abalakovCm, 'CMJ brazos libres / Abalakov (altura)', 0.5, 120, 'cm'),
+    rangeCheck(input.abalakovFlightMs, 'CMJ brazos libres / Abalakov (tiempo de vuelo)', 50, 1500, 'ms'),
+    rangeCheck(input.slCmjLeftCm, 'CMJ Unipodal izquierdo (altura)', 0.5, 90, 'cm'),
+    rangeCheck(input.slCmjLeftFlightMs, 'CMJ Unipodal izquierdo (tiempo de vuelo)', 50, 1500, 'ms'),
+    rangeCheck(input.slCmjRightCm, 'CMJ Unipodal derecho (altura)', 0.5, 90, 'cm'),
+    rangeCheck(input.slCmjRightFlightMs, 'CMJ Unipodal derecho (tiempo de vuelo)', 50, 1500, 'ms'),
+    rangeCheck(input.rjJump1Cm, 'Salto repetido #1 (altura)', 0.5, 120, 'cm'),
+    rangeCheck(input.rjJump1FlightMs, 'Salto repetido #1 (tiempo de vuelo)', 50, 1500, 'ms'),
+    rangeCheck(input.rjJump2Cm, 'Salto repetido #2 (altura)', 0.5, 120, 'cm'),
+    rangeCheck(input.rjJump2FlightMs, 'Salto repetido #2 (tiempo de vuelo)', 50, 1500, 'ms'),
+    rangeCheck(input.rjJump3Cm, 'Salto repetido #3 (altura)', 0.5, 120, 'cm'),
+    rangeCheck(input.rjJump3FlightMs, 'Salto repetido #3 (tiempo de vuelo)', 50, 1500, 'ms'),
+    rangeCheck(input.rjAvgContactTimeMs, 'Tiempo de contacto promedio', 50, 1200, 'ms'),
   ];
   for (const err of checks) {
     if (err) return err;
@@ -2908,19 +2915,19 @@ export function validateJumpAssessmentInput(input: {
       const def = getJumpProtocolDefinition(id);
       const maxHeight = def.stance === 'unipodal' ? 90 : 120;
 
-      const dropErr = rangeCheck(p.dropHeightCm, `${def.shortTitle} (altura de caída)`, 5, 100, 'cm');
+      const dropErr = rangeCheck(p.dropHeightCm, `${def.shortTitle} (altura de caída)`, 5, 120, 'cm');
       if (dropErr) return dropErr;
 
       const checkSeries = (s: JumpSeriesData | undefined, sideLabel: string): string | null => {
         if (!s) return null;
         const seriesChecks = [
-          rangeCheck(s.jump1Cm, `${def.shortTitle}${sideLabel} salto 1 (altura)`, 1, maxHeight, 'cm'),
-          rangeCheck(s.jump1FlightMs, `${def.shortTitle}${sideLabel} salto 1 (vuelo)`, 100, 1200, 'ms'),
-          rangeCheck(s.jump2Cm, `${def.shortTitle}${sideLabel} salto 2 (altura)`, 1, maxHeight, 'cm'),
-          rangeCheck(s.jump2FlightMs, `${def.shortTitle}${sideLabel} salto 2 (vuelo)`, 100, 1200, 'ms'),
-          rangeCheck(s.jump3Cm, `${def.shortTitle}${sideLabel} salto 3 (altura)`, 1, maxHeight, 'cm'),
-          rangeCheck(s.jump3FlightMs, `${def.shortTitle}${sideLabel} salto 3 (vuelo)`, 100, 1200, 'ms'),
-          rangeCheck(s.contactTimeMs, `${def.shortTitle}${sideLabel} tiempo de contacto`, 80, 1000, 'ms'),
+          rangeCheck(s.jump1Cm, `${def.shortTitle}${sideLabel} salto 1 (altura)`, 0.5, maxHeight, 'cm'),
+          rangeCheck(s.jump1FlightMs, `${def.shortTitle}${sideLabel} salto 1 (vuelo)`, 50, 1500, 'ms'),
+          rangeCheck(s.jump2Cm, `${def.shortTitle}${sideLabel} salto 2 (altura)`, 0.5, maxHeight, 'cm'),
+          rangeCheck(s.jump2FlightMs, `${def.shortTitle}${sideLabel} salto 2 (vuelo)`, 50, 1500, 'ms'),
+          rangeCheck(s.jump3Cm, `${def.shortTitle}${sideLabel} salto 3 (altura)`, 0.5, maxHeight, 'cm'),
+          rangeCheck(s.jump3FlightMs, `${def.shortTitle}${sideLabel} salto 3 (vuelo)`, 50, 1500, 'ms'),
+          rangeCheck(s.contactTimeMs, `${def.shortTitle}${sideLabel} tiempo de contacto`, 50, 1200, 'ms'),
         ];
         for (const e of seriesChecks) {
           if (e) return e;
@@ -3011,3 +3018,20 @@ export function buildJumpTrend(records: JumpAssessmentRecord[]): JumpTrendPoint[
     });
 }
 
+export function formatClinicalSaveError(
+  error: unknown,
+  fallback = 'No se pudo guardar el registro. Verifica tu conexión e intenta nuevamente.',
+): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  const lower = raw.toLowerCase();
+  if (lower.includes('missing or insufficient permissions') || lower.includes('permission-denied')) {
+    return 'No se pudo guardar por permisos o validación de datos. Revisa los campos ingresados o vuelve a iniciar sesión.';
+  }
+  if (lower.includes('network') || lower.includes('offline') || lower.includes('unavailable')) {
+    return 'Sin conexión con la nube en este momento. Revisa tu internet e intenta nuevamente.';
+  }
+  if (raw && !raw.startsWith('{') && raw.length <= 220) {
+    return raw;
+  }
+  return fallback;
+}

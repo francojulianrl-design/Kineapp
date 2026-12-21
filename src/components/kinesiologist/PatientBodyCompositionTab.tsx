@@ -6,6 +6,7 @@ import {
   calculateBodyCompositionSummary,
   describeBodyScore,
   describeVisceralFatLevel,
+  formatClinicalSaveError,
   formatIsoDate,
   formatShortDateEs,
   validateBodyCompositionInput,
@@ -173,6 +174,13 @@ export function PatientBodyCompositionTab({
       await onAddRecord(payload);
       setShowForm(false);
       setSelectedRecordId(null);
+    } catch (error) {
+      setFormError(
+        formatClinicalSaveError(
+          error,
+          'No se pudo guardar la medición corporal. Intenta nuevamente.',
+        ),
+      );
     } finally {
       setSubmitting(false);
     }

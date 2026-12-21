@@ -17,6 +17,7 @@ import {
   calculateInternalLoadAu,
   describeEvaSeverity,
   describeInternalLoadZone,
+  formatClinicalSaveError,
   formatIsoDate,
   formatShortDateEs,
   getEffectiveRpeForDate,
@@ -236,13 +237,17 @@ export function PatientSessionsTab({
 
     const cleanedTherapies = therapiesUsed.map((t) => t.trim()).filter(Boolean);
 
-    const durationVal = workDurationMinutes.trim() ? Number(workDurationMinutes) : undefined;
+    const durationVal = workDurationMinutes.trim()
+      ? Number(workDurationMinutes.trim().replace(',', '.'))
+      : undefined;
+    const painEvaVal = Number(painEva.trim().replace(',', '.'));
+    const sessionNumVal = Number(sessionNumber.trim().replace(',', '.'));
 
     const err = validateEvolutionInput({
       date,
-      sessionNumber: Number(sessionNumber),
+      sessionNumber: sessionNumVal,
       workDurationMinutes: durationVal,
-      painEva: Number(painEva),
+      painEva: painEvaVal,
       therapiesUsed: cleanedTherapies,
       exercisesPerformed: cleanedExercises,
       mobilityNotes,
@@ -260,10 +265,10 @@ export function PatientSessionsTab({
     try {
       await onAddSession({
         date,
-        sessionNumber: Number(sessionNumber),
+        sessionNumber: Math.round(sessionNumVal),
         modality,
         workDurationMinutes: durationVal !== undefined ? Math.round(durationVal) : undefined,
-        painEva: Number(painEva),
+        painEva: painEvaVal,
         therapiesUsed: cleanedTherapies.length > 0 ? cleanedTherapies : undefined,
         exercisesPerformed: cleanedExercises.length > 0 ? cleanedExercises : undefined,
         mobilityNotes: mobilityNotes.trim(),
@@ -271,6 +276,10 @@ export function PatientSessionsTab({
         nextPlan: nextPlan.trim() || undefined,
       });
       setShowForm(false);
+    } catch (error) {
+      setFormError(
+        formatClinicalSaveError(error, 'No se pudo guardar la sesión clínica. Intenta nuevamente.'),
+      );
     } finally {
       setIsSaving(false);
     }

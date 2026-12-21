@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Film,
   Link2,
+  Loader2,
   Plus,
   Repeat,
   Scale,
@@ -39,10 +40,11 @@ import {
   type JumpProtocolDefinition,
 } from '../../utils/clinicalMath';
 import {
+  deleteCloudJumpVideo,
   deleteJumpVideo,
   isValidExternalVideoUrl,
   isValidMp4File,
-  saveJumpVideoFile,
+  prepareAndUploadJumpVideo,
 } from '../../utils/jumpVideoStorage';
 import { JumpDetailModal } from '../shared/JumpDetailModal';
 
@@ -110,10 +112,35 @@ function parseOptionalNumber(raw: string): number | undefined {
 }
 
 function parseOptionalInt(raw: string): number | undefined {
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().replace(',', '.');
   if (!trimmed) return undefined;
   const num = Number(trimmed);
   return Number.isFinite(num) ? Math.round(num) : NaN;
+}
+
+function formatJumpSaveError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  try {
+    const parsed = JSON.parse(raw) as { error?: string };
+    const inner = String(parsed?.error ?? raw);
+    if (/permission|insufficient/i.test(inner)) {
+      return 'No se pudo guardar en la nube por permisos o validación de datos. Revisa que los valores estén dentro de rango e intenta nuevamente.';
+    }
+    if (/offline|network|unavailable/i.test(inner)) {
+      return 'Sin conexión con la base de datos. Revisa tu internet e intenta nuevamente.';
+    }
+    if (inner.trim()) {
+      return `No se pudo guardar el registro de saltos: ${inner}`;
+    }
+  } catch {
+    // Plain error message
+  }
+  if (/permission|insufficient/i.test(raw)) {
+    return 'No se pudo guardar en la nube por permisos o validación de datos. Revisa los valores ingresados e intenta nuevamente.';
+  }
+  return raw.trim()
+    ? `No se pudo guardar el registro de saltos: ${raw}`
+    : 'No se pudo guardar el registro de saltos. Revisa tu conexión e intenta nuevamente.';
 }
 
 function parseSeriesDraft(draft: SeriesDraft, isRepeated3: boolean): JumpSeriesData | undefined {
@@ -233,6 +260,8 @@ export function PatientJumpTestsTab({
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [videoUploadingId, setVideoUploadingId] = useState<JumpProtocolId | null>(null);
+  const [videoUploadStatus, setVideoUploadStatus] = useState<string>('');
+  const [videoUploadProgress, setVideoUploadProgress] = useState<number>(0);
   const [isSaving, setIsSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
@@ -331,11 +360,17 @@ export function PatientJumpTestsTab({
     }
     setError(null);
     setVideoUploadingId(protocolId);
+    setVideoUploadStatus('Preparando MP4 para todos los dispositivos...');
+    setVideoUploadProgress(4);
     try {
       const previousVideoId = drafts[protocolId].videoId;
-      const saved = await saveJumpVideoFile(file);
+      const saved = await prepareAndUploadJumpVideo(patient.id, file, {
+        onStatus: (msg) => setVideoUploadStatus(msg),
+        onProgress: (pct) => setVideoUploadProgress(pct),
+      });
       if (previousVideoId) {
         void deleteJumpVideo(previousVideoId);
+        void deleteCloudJumpVideo(patient.id, previousVideoId);
       }
       updateProtocolMeta(protocolId, {
         videoId: saved.videoId,
@@ -346,10 +381,12 @@ export function PatientJumpTestsTab({
       setError(
         err instanceof Error
           ? err.message
-          : 'No se pudo adjuntar el video MP4 en este navegador.',
+          : 'No se pudo adjuntar ni sincronizar el video MP4.',
       );
     } finally {
       setVideoUploadingId(null);
+      setVideoUploadStatus('');
+      setVideoUploadProgress(0);
     }
   };
 
@@ -357,6 +394,7 @@ export function PatientJumpTestsTab({
     const existingId = drafts[protocolId].videoId;
     if (existingId) {
       void deleteJumpVideo(existingId);
+      void deleteCloudJumpVideo(patient.id, existingId);
     }
     updateProtocolMeta(protocolId, {
       videoId: undefined,
@@ -369,7 +407,10 @@ export function PatientJumpTestsTab({
     if (cleanupUnsavedVideos) {
       for (const id of VALID_JUMP_PROTOCOL_IDS) {
         const vid = drafts[id].videoId;
-        if (vid) void deleteJumpVideo(vid);
+        if (vid) {
+          void deleteJumpVideo(vid);
+          void deleteCloudJumpVideo(patient.id, vid);
+        }
       }
     }
     setDate(todayIso);
@@ -413,6 +454,8 @@ export function PatientJumpTestsTab({
         'Test de saltos y videos MP4 guardados y sincronizados en Progreso del paciente.',
       );
       window.setTimeout(() => setSavedNotice(null), 5000);
+    } catch (err) {
+      setError(formatJumpSaveError(err));
     } finally {
       setIsSaving(false);
     }
@@ -440,10 +483,8 @@ export function PatientJumpTestsTab({
               </label>
               <input
                 id={`jmp-${def.id}-${side}-1-cm`}
-                type="number"
-                min={1}
-                max={maxHeight}
-                step="0.1"
+                type="text"
+                inputMode="decimal"
                 value={series.jump1Cm}
                 onChange={(e) => updateSeriesField(def.id, side, 'jump1Cm', e.target.value)}
                 placeholder={cmPlaceholder}
@@ -459,10 +500,8 @@ export function PatientJumpTestsTab({
               </label>
               <input
                 id={`jmp-${def.id}-${side}-1-ms`}
-                type="number"
-                min={100}
-                max={1200}
-                step="1"
+                type="text"
+                inputMode="numeric"
                 value={series.jump1FlightMs}
                 onChange={(e) => updateSeriesField(def.id, side, 'jump1FlightMs', e.target.value)}
                 placeholder={msPlaceholder}
@@ -481,10 +520,8 @@ export function PatientJumpTestsTab({
               </label>
               <input
                 id={`jmp-${def.id}-${side}-ct`}
-                type="number"
-                min={80}
-                max={1000}
-                step="1"
+                type="text"
+                inputMode="numeric"
                 value={series.contactTimeMs}
                 onChange={(e) => updateSeriesField(def.id, side, 'contactTimeMs', e.target.value)}
                 placeholder="Ej. 210"
@@ -511,10 +548,8 @@ export function PatientJumpTestsTab({
                 <input
                   id={`jmp-${def.id}-${side}-${idx}-cm`}
                   aria-label={`${def.shortTitle} ${side} salto ${idx} cm`}
-                  type="number"
-                  min={1}
-                  max={maxHeight}
-                  step="0.1"
+                  type="text"
+                  inputMode="decimal"
                   value={series[cmKey]}
                   onChange={(e) => updateSeriesField(def.id, side, cmKey, e.target.value)}
                   placeholder="cm"
@@ -523,10 +558,8 @@ export function PatientJumpTestsTab({
                 <input
                   id={`jmp-${def.id}-${side}-${idx}-ms`}
                   aria-label={`${def.shortTitle} ${side} salto ${idx} ms`}
-                  type="number"
-                  min={100}
-                  max={1200}
-                  step="1"
+                  type="text"
+                  inputMode="numeric"
                   value={series[msKey]}
                   onChange={(e) => updateSeriesField(def.id, side, msKey, e.target.value)}
                   placeholder="ms"
@@ -545,10 +578,8 @@ export function PatientJumpTestsTab({
           </label>
           <input
             id={`jmp-${def.id}-${side}-ct`}
-            type="number"
-            min={80}
-            max={1000}
-            step="1"
+            type="text"
+            inputMode="numeric"
             value={series.contactTimeMs}
             onChange={(e) => updateSeriesField(def.id, side, 'contactTimeMs', e.target.value)}
             placeholder="Ej. 215"
@@ -611,10 +642,8 @@ export function PatientJumpTestsTab({
               </label>
               <input
                 id={`jmp-${def.id}-drop-cm`}
-                type="number"
-                min={5}
-                max={100}
-                step="1"
+                type="text"
+                inputMode="decimal"
                 value={draft.dropHeightCm}
                 onChange={(e) => updateProtocolMeta(def.id, { dropHeightCm: e.target.value })}
                 placeholder={def.stance === 'bipodal' ? '30' : '20'}
@@ -685,17 +714,30 @@ export function PatientJumpTestsTab({
         <div className="pt-2.5 border-t border-slate-200/80 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
-                hasVideo
-                  ? 'bg-teal-50 border-teal-200 text-[#0F766E]'
-                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                isUploading
+                  ? 'bg-teal-50 border-teal-200 text-[#0F766E] cursor-wait'
+                  : hasVideo
+                    ? 'bg-teal-50 border-teal-200 text-[#0F766E] cursor-pointer'
+                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer'
               }`}
             >
-              <Upload className="w-3.5 h-3.5" />
-              <span>{isUploading ? 'Cargando MP4...' : hasVideo ? 'Cambiar MP4' : 'Adjuntar video MP4'}</span>
+              {isUploading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Upload className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isUploading
+                  ? `Subiendo (${videoUploadProgress}%)...`
+                  : hasVideo
+                    ? 'Cambiar MP4'
+                    : 'Adjuntar video MP4'}
+              </span>
               <input
                 type="file"
                 accept="video/mp4,.mp4"
+                disabled={Boolean(videoUploadingId)}
                 data-testid={`jump-video-input-${def.id}`}
                 onChange={(e) => {
                   const f = e.target.files?.[0] ?? null;
@@ -732,14 +774,32 @@ export function PatientJumpTestsTab({
             </div>
           </div>
 
-          {hasVideo && (
+          {isUploading && (
+            <div className="space-y-1">
+              <p className="text-[11px] text-[#0F766E] font-medium truncate">
+                {videoUploadStatus || 'Optimizando y subiendo a la nube...'}
+              </p>
+              <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[#0F766E] rounded-full transition-all duration-300"
+                  style={{ width: `${Math.max(8, videoUploadProgress)}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {hasVideo && !isUploading && (
             <p
               data-testid={`jump-video-attached-${def.id}`}
               className="text-[11px] text-[#0F766E] font-medium flex items-center gap-1.5 truncate"
             >
               <Film className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">
-                {draft.videoName || (draft.videoUrl ? 'Enlace MP4 externo adjunto' : 'Video MP4 adjunto')}
+                {draft.videoName
+                  ? `${draft.videoName} (en la nube)`
+                  : draft.videoUrl
+                    ? 'Enlace MP4 externo adjunto'
+                    : 'Video MP4 en la nube'}
               </span>
             </p>
           )}
@@ -748,13 +808,18 @@ export function PatientJumpTestsTab({
             <input
               type="url"
               value={draft.videoUrl}
-              onChange={(e) =>
+              onChange={(e) => {
+                const nextUrl = e.target.value;
                 updateProtocolMeta(def.id, {
-                  videoUrl: e.target.value,
-                  videoId: e.target.value.trim() ? undefined : draft.videoId,
-                  videoName: e.target.value.trim() ? 'Video MP4 externo' : draft.videoName,
-                })
-              }
+                  videoUrl: nextUrl,
+                  videoId: nextUrl.trim() ? undefined : draft.videoId,
+                  videoName: nextUrl.trim()
+                    ? 'Video MP4 externo'
+                    : draft.videoId
+                      ? draft.videoName
+                      : undefined,
+                });
+              }}
               placeholder="https://.../salto.mp4"
               className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
             />
@@ -1223,9 +1288,11 @@ export function PatientJumpTestsTab({
 
       {activeDetailModal && (
         <JumpDetailModal
+          patientId={patient.id}
           protocolId={activeDetailModal.protocolId}
           records={records}
           initialRecordId={activeDetailModal.recordId}
+          canUploadToCloud={true}
           onClose={() => setActiveDetailModal(null)}
         />
       )}

@@ -43,7 +43,12 @@ import {
   sanitizeAffectedAreas,
   sanitizeJumpProtocols,
 } from '../utils/clinicalMath';
-import { clearAllJumpVideos, deleteJumpVideo } from '../utils/jumpVideoStorage';
+import {
+  clearAllJumpVideos,
+  deleteAllCloudJumpVideosForPatient,
+  deleteCloudJumpVideo,
+  deleteJumpVideo,
+} from '../utils/jumpVideoStorage';
 import {
   derivePatientAccessPassKey,
   normalizePatientAccessCode,
@@ -1094,6 +1099,7 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         if (snap.docs.length < 150) break;
       }
     }
+    await deleteAllCloudJumpVideosForPatient(patientId);
   }, []);
 
   const wipeCloudDatabase = useCallback(async (): Promise<{
@@ -1177,7 +1183,9 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     async (
       data: Omit<Patient, 'id' | 'kinesiologistId' | 'kinesiologistName' | 'createdAt' | 'updatedAt'>,
     ): Promise<Patient> => {
-      if (!user) throw new Error('Debes iniciar sesión para registrar pacientes.');
+      if (!user || !isKinesiologistAccount) {
+        throw new Error('Solo el kinesiólogo puede registrar pacientes.');
+      }
       const id = createId('pat');
       const nowIso = new Date().toISOString();
       const kineId = user.uid;
@@ -1199,17 +1207,17 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         const patientPayload: Record<string, unknown> = {
           kinesiologistId: kineId,
           kinesiologistName: kineName,
-          patientEmail: newPatient.patientEmail,
-          fullName: newPatient.fullName.trim(),
-          documentId: newPatient.documentId.trim(),
+          patientEmail: newPatient.patientEmail.slice(0, 160),
+          fullName: newPatient.fullName.trim().slice(0, 120),
+          documentId: newPatient.documentId.trim().slice(0, 40),
           birthDate: newPatient.birthDate.trim(),
           age: Number(newPatient.age),
           healthInsurance: newPatient.healthInsurance,
-          phone: (newPatient.phone ?? '').trim(),
+          phone: (newPatient.phone ?? '').trim().slice(0, 40),
           diagnosis: newPatient.diagnosis.trim().slice(0, 800),
           phase: newPatient.phase,
           status: newPatient.status,
-          goals: newPatient.goals.trim(),
+          goals: newPatient.goals.trim().slice(0, 500),
           planTotalSessions: Number(newPatient.planTotalSessions ?? 10),
           weeklyTargetSessions: Number(newPatient.weeklyTargetSessions ?? 3),
           accessCode: newPatient.accessCode,
@@ -1245,7 +1253,7 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       setSelectedPatientId(id);
       return newPatient;
     },
-    [user, upsertPatientAccessPassDoc],
+    [user, isKinesiologistAccount, upsertPatientAccessPassDoc],
   );
 
   const updatePatient = useCallback(
@@ -1253,7 +1261,9 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       patientId: string,
       patch: Partial<Omit<Patient, 'id' | 'kinesiologistId' | 'createdAt' | 'updatedAt'>>,
     ) => {
-      if (!user) return;
+      if (!user || user.isAnonymous) {
+        throw new Error('Tu sesión de kinesiólogo no está activa. Vuelve a iniciar sesión.');
+      }
       const sanitizedPatch = Object.fromEntries(
         Object.entries(patch).filter(([, v]) => v !== undefined),
       ) as Partial<Omit<Patient, 'id' | 'kinesiologistId' | 'createdAt' | 'updatedAt'>>;
@@ -1334,11 +1344,13 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       patientId: string,
       data: Omit<PrescribedExercise, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt' | 'updatedAt'>,
     ) => {
-      if (!user) return;
+      if (!user || user.isAnonymous) {
+        throw new Error('Tu sesión de kinesiólogo no está activa. Vuelve a iniciar sesión e intenta guardar nuevamente.');
+      }
       const id = createId('ex');
       const kineId = user.uid;
       const cleanScheduledDates = Array.isArray(data.scheduledDates)
-        ? Array.from(new Set(data.scheduledDates.map((d) => d.trim()).filter(Boolean))).sort()
+        ? Array.from(new Set(data.scheduledDates.map((d) => d.trim()).filter(Boolean))).sort().slice(0, 90)
         : undefined;
 
       const path = `patients/${patientId}/exercises/${id}`;
@@ -1346,16 +1358,16 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         const payload: Record<string, unknown> = {
           patientId,
           kinesiologistId: kineId,
-          title: data.title.trim(),
+          title: data.title.trim().slice(0, 120),
           location: data.location,
-          category: data.category.trim(),
+          category: data.category.trim().slice(0, 60),
           sets: Number(data.sets),
-          reps: data.reps.trim(),
+          reps: data.reps.trim().slice(0, 40),
           restSeconds: Number(data.restSeconds),
-          load: (data.load ?? '').trim(),
-          frequency: data.frequency.trim(),
-          tips: data.tips.trim(),
-          caution: (data.caution ?? '').trim(),
+          load: (data.load ?? '').trim().slice(0, 80),
+          frequency: data.frequency.trim().slice(0, 60),
+          tips: data.tips.trim().slice(0, 600),
+          caution: (data.caution ?? '').trim().slice(0, 300),
           active: data.active,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -1408,20 +1420,26 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       patientId: string,
       data: Omit<ClinicalEvolution, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
     ) => {
-      if (!user) return;
+      if (!user || user.isAnonymous) {
+        throw new Error('Tu sesión de kinesiólogo no está activa. Vuelve a iniciar sesión e intenta guardar nuevamente.');
+      }
       const id = createId('evo');
       const kineId = user.uid;
 
-      const cleanTherapies = (data.therapiesUsed ?? []).map((t) => t.trim()).filter(Boolean);
+      const cleanTherapies = (data.therapiesUsed ?? [])
+        .map((t) => t.trim().slice(0, 80))
+        .filter(Boolean)
+        .slice(0, 20);
       const cleanExercises = (data.exercisesPerformed ?? [])
         .filter((ex) => ex.name.trim().length > 0)
+        .slice(0, 30)
         .map((ex, idx) => ({
-          id: ex.id?.trim() ? ex.id.trim() : `${id}-ex-${idx + 1}`,
-          name: ex.name.trim(),
-          ...(ex.sets?.trim() ? { sets: ex.sets.trim() } : {}),
-          ...(ex.reps?.trim() ? { reps: ex.reps.trim() } : {}),
-          ...(ex.load?.trim() ? { load: ex.load.trim() } : {}),
-          ...(ex.notes?.trim() ? { notes: ex.notes.trim() } : {}),
+          id: ex.id?.trim() ? ex.id.trim().slice(0, 80) : `${id}-ex-${idx + 1}`,
+          name: ex.name.trim().slice(0, 120),
+          ...(ex.sets?.trim() ? { sets: ex.sets.trim().slice(0, 40) } : {}),
+          ...(ex.reps?.trim() ? { reps: ex.reps.trim().slice(0, 40) } : {}),
+          ...(ex.load?.trim() ? { load: ex.load.trim().slice(0, 80) } : {}),
+          ...(ex.notes?.trim() ? { notes: ex.notes.trim().slice(0, 200) } : {}),
         }));
 
       const cleanDuration =
@@ -1437,9 +1455,9 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
           date: data.date,
           sessionNumber: Number(data.sessionNumber),
           painEva: Number(data.painEva),
-          mobilityNotes: data.mobilityNotes.trim(),
-          treatmentPerformed: data.treatmentPerformed.trim(),
-          nextPlan: (data.nextPlan ?? '').trim(),
+          mobilityNotes: data.mobilityNotes.trim().slice(0, 600),
+          treatmentPerformed: data.treatmentPerformed.trim().slice(0, 600),
+          nextPlan: (data.nextPlan ?? '').trim().slice(0, 400),
           createdAt: serverTimestamp(),
         };
         if (data.modality) payload.modality = data.modality;
@@ -1516,17 +1534,86 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       patientId: string,
       data: Omit<ClinicalEvaluation, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
     ) => {
-      if (!user) return;
+      if (!user || user.isAnonymous) {
+        throw new Error('Tu sesión de kinesiólogo no está activa. Vuelve a iniciar sesión e intenta guardar nuevamente.');
+      }
       const id = createId('eval');
       const kineId = user.uid;
       const path = `patients/${patientId}/evaluations/${id}`;
 
+      const clipOpt = (v: string | undefined, max: number): string | undefined => {
+        if (!v) return undefined;
+        const trimmed = v.trim();
+        return trimmed.length > 0 ? trimmed.slice(0, max) : undefined;
+      };
+
+      const boundedAnamnesis = data.anamnesis
+        ? {
+            medicalDiagnosis: clipOpt(data.anamnesis.medicalDiagnosis, 500),
+            chiefComplaint: clipOpt(data.anamnesis.chiefComplaint, 1000),
+            presentIllness: clipOpt(data.anamnesis.presentIllness, 2500),
+            morbidHistory: clipOpt(data.anamnesis.morbidHistory, 1200),
+            surgicalTraumaHistory: clipOpt(data.anamnesis.surgicalTraumaHistory, 1200),
+            medications: clipOpt(data.anamnesis.medications, 1000),
+            habits: clipOpt(data.anamnesis.habits, 1000),
+            psychosocialContext: clipOpt(data.anamnesis.psychosocialContext, 1200),
+          }
+        : undefined;
+
+      const boundedPain = data.painAssessment
+        ? {
+            painWorstEva: data.painAssessment.painWorstEva,
+            locationRadiation: clipOpt(data.painAssessment.locationRadiation, 600),
+            character: data.painAssessment.character,
+            behavior24h: clipOpt(data.painAssessment.behavior24h, 800),
+            aggravatingFactors: clipOpt(data.painAssessment.aggravatingFactors, 600),
+            relievingFactors: clipOpt(data.painAssessment.relievingFactors, 600),
+          }
+        : undefined;
+
+      const boundedPhysical = data.physicalExam
+        ? {
+            vitalPA: clipOpt(data.physicalExam.vitalPA, 80),
+            vitalFC: clipOpt(data.physicalExam.vitalFC, 80),
+            vitalFR: clipOpt(data.physicalExam.vitalFR, 80),
+            vitalSpO2: clipOpt(data.physicalExam.vitalSpO2, 80),
+            generalState: clipOpt(data.physicalExam.generalState, 800),
+            posture: clipOpt(data.physicalExam.posture, 1200),
+            volumeTrophism: clipOpt(data.physicalExam.volumeTrophism, 800),
+            localTemperature: clipOpt(data.physicalExam.localTemperature, 240),
+            softTissues: clipOpt(data.physicalExam.softTissues, 1200),
+            edemaMeasurement: clipOpt(data.physicalExam.edemaMeasurement, 800),
+          }
+        : undefined;
+
+      const boundedNeuro = data.neuroMsk
+        ? {
+            ...data.neuroMsk,
+            endFeel: clipOpt(data.neuroMsk.endFeel, 240),
+            strengthNotes: clipOpt(data.neuroMsk.strengthNotes, 1000),
+            flexibility: clipOpt(data.neuroMsk.flexibility, 1000),
+            neuroSensitivity: clipOpt(data.neuroMsk.neuroSensitivity, 800),
+            neuroReflexes: clipOpt(data.neuroMsk.neuroReflexes, 800),
+            neuroToneAshworth: clipOpt(data.neuroMsk.neuroToneAshworth, 400),
+            specialTests: clipOpt(data.neuroMsk.specialTests, 1500),
+            gaitAnalysis: clipOpt(data.neuroMsk.gaitAnalysis, 1200),
+            functionalNotes: clipOpt(data.neuroMsk.functionalNotes, 1200),
+          }
+        : undefined;
+
+      const boundedBodyComp = data.bodyComposition
+        ? {
+            ...data.bodyComposition,
+            notes: clipOpt(data.bodyComposition.notes, 800),
+          }
+        : undefined;
+
       try {
-        const anamnesis = stripUndefinedEntries(data.anamnesis);
-        const painAssessment = stripUndefinedEntries(data.painAssessment);
-        const physicalExam = stripUndefinedEntries(data.physicalExam);
-        const neuroMsk = stripUndefinedEntries(data.neuroMsk);
-        const bodyComposition = stripUndefinedEntries(data.bodyComposition);
+        const anamnesis = stripUndefinedEntries(boundedAnamnesis);
+        const painAssessment = stripUndefinedEntries(boundedPain);
+        const physicalExam = stripUndefinedEntries(boundedPhysical);
+        const neuroMsk = stripUndefinedEntries(boundedNeuro);
+        const bodyComposition = stripUndefinedEntries(boundedBodyComp);
         const payload: Record<string, unknown> = {
           patientId,
           kinesiologistId: kineId,
@@ -1535,11 +1622,11 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
           painRestEva: Number(data.painRestEva),
           painMovementEva: Number(data.painMovementEva),
           romDegrees: Number(data.romDegrees),
-          romJointLabel: data.romJointLabel.trim(),
+          romJointLabel: data.romJointLabel.trim().slice(0, 100),
           strengthDaniels: Number(data.strengthDaniels),
-          functionalTestName: data.functionalTestName.trim(),
+          functionalTestName: data.functionalTestName.trim().slice(0, 140),
           functionalScore: Number(data.functionalScore),
-          clinicalSummary: data.clinicalSummary.trim(),
+          clinicalSummary: data.clinicalSummary.trim().slice(0, 1500),
           createdAt: serverTimestamp(),
         };
         if (anamnesis) payload.anamnesis = anamnesis;
@@ -1548,19 +1635,24 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         if (neuroMsk) payload.neuroMsk = neuroMsk;
         if (bodyComposition) payload.bodyComposition = bodyComposition;
         await setDoc(doc(db, `patients/${patientId}/evaluations`, id), payload);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
+        throw error;
+      }
 
-        const bcWeight = data.bodyComposition?.weightKg;
-        const bcHeight = data.bodyComposition?.heightCm;
-        const diagnosisSync = buildPatientDiagnosisSyncPatch({
-          anamnesis: data.anamnesis,
-          clinicalSummary: data.clinicalSummary,
-        });
-        const hasWeight = typeof bcWeight === 'number' && Number.isFinite(bcWeight);
-        const hasHeight = typeof bcHeight === 'number' && Number.isFinite(bcHeight);
-        const hasDiagnosisSync =
-          diagnosisSync.medicalDiagnosis !== undefined || diagnosisSync.diagnosis !== undefined;
+      const bcWeight = data.bodyComposition?.weightKg;
+      const bcHeight = data.bodyComposition?.heightCm;
+      const diagnosisSync = buildPatientDiagnosisSyncPatch({
+        anamnesis: data.anamnesis,
+        clinicalSummary: data.clinicalSummary,
+      });
+      const hasWeight = typeof bcWeight === 'number' && Number.isFinite(bcWeight);
+      const hasHeight = typeof bcHeight === 'number' && Number.isFinite(bcHeight);
+      const hasDiagnosisSync =
+        diagnosisSync.medicalDiagnosis !== undefined || diagnosisSync.diagnosis !== undefined;
 
-        if (hasWeight || hasHeight || hasDiagnosisSync) {
+      if (hasWeight || hasHeight || hasDiagnosisSync) {
+        try {
           const patientSyncPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
           if (hasWeight) patientSyncPatch.weightKg = bcWeight;
           if (hasHeight) patientSyncPatch.heightCm = bcHeight;
@@ -1571,9 +1663,9 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
             patientSyncPatch.diagnosis = diagnosisSync.diagnosis;
           }
           await updateDoc(doc(db, 'patients', patientId), patientSyncPatch);
+        } catch (syncError) {
+          console.error('Patient dossier sync after evaluation failed:', syncError);
         }
-      } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
     [user],
@@ -1584,7 +1676,9 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       patientId: string,
       data: Omit<BodyCompositionRecord, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
     ) => {
-      if (!user) return;
+      if (!user || user.isAnonymous) {
+        throw new Error('Tu sesión de kinesiólogo no está activa. Vuelve a iniciar sesión e intenta guardar nuevamente.');
+      }
       const id = createId('bc');
       const kineId = user.uid;
       const path = `patients/${patientId}/bodyCompositions/${id}`;
@@ -1621,10 +1715,15 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
           }
         }
         if (data.notes?.trim()) {
-          payload.notes = data.notes.trim();
+          payload.notes = data.notes.trim().slice(0, 400);
         }
         await setDoc(doc(db, `patients/${patientId}/bodyCompositions`, id), payload);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
+        throw error;
+      }
 
+      try {
         const patientSyncPatch: Record<string, unknown> = {
           weightKg: Number(data.weightKg),
           updatedAt: serverTimestamp(),
@@ -1633,8 +1732,8 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
           patientSyncPatch.heightCm = data.heightCm;
         }
         await updateDoc(doc(db, 'patients', patientId), patientSyncPatch);
-      } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, path);
+      } catch (syncError) {
+        console.error('Patient weight/height sync after body composition failed:', syncError);
       }
     },
     [user],
@@ -1654,7 +1753,9 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       patientId: string,
       data: Omit<JumpAssessmentRecord, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
     ) => {
-      if (!user) return;
+      if (!user || user.isAnonymous) {
+        throw new Error('Tu sesión de kinesiólogo no está activa. Vuelve a iniciar sesión e intenta guardar nuevamente.');
+      }
       const id = createId('jmp');
       const kineId = user.uid;
       const cleanProtocols = sanitizeJumpProtocols(data.protocols);
@@ -1682,7 +1783,7 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         rjJump3FlightMs: data.rjJump3FlightMs ?? cleanProtocols?.rj3_hip?.bipodal?.jump3FlightMs,
         rjAvgContactTimeMs:
           data.rjAvgContactTimeMs ?? cleanProtocols?.rj3_hip?.bipodal?.contactTimeMs,
-        notes: data.notes?.trim() ? data.notes.trim() : undefined,
+        notes: data.notes?.trim() ? data.notes.trim().slice(0, 400) : undefined,
       };
 
       const path = `patients/${patientId}/jumpAssessments/${id}`;
@@ -1741,6 +1842,7 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
           .filter((vid): vid is string => Boolean(vid));
         for (const vid of videoIds) {
           void deleteJumpVideo(vid);
+          void deleteCloudJumpVideo(patientId, vid);
         }
       }
 
@@ -1759,7 +1861,9 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       patientId: string,
       data: Omit<WorkoutLog, 'id' | 'patientId' | 'authorUid' | 'createdAt'>,
     ) => {
-      if (!user) return;
+      if (!user) {
+        throw new Error('Tu sesión no está activa. Recarga o vuelve a ingresar para guardar tu entrenamiento.');
+      }
       const id = createId('log');
       const authorUid = user.uid;
       const path = `patients/${patientId}/workoutLogs/${id}`;
@@ -1768,14 +1872,14 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         await setDoc(doc(db, `patients/${patientId}/workoutLogs`, id), {
           patientId,
           exerciseId: data.exerciseId,
-          exerciseTitle: data.exerciseTitle.trim(),
+          exerciseTitle: data.exerciseTitle.trim().slice(0, 120),
           authorUid,
           date: data.date,
           location: data.location,
           painEva: Number(data.painEva),
           rpe: Number(data.rpe),
           completedSets: Number(data.completedSets),
-          notes: (data.notes ?? '').trim(),
+          notes: (data.notes ?? '').trim().slice(0, 300),
           createdAt: serverTimestamp(),
         });
       } catch (error) {
@@ -1790,7 +1894,9 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       patientId: string,
       data: Omit<DailyReminder, 'id' | 'patientId' | 'createdByUid' | 'createdAt' | 'updatedAt'>,
     ) => {
-      if (!user) return;
+      if (!user) {
+        throw new Error('Tu sesión no está activa. Vuelve a iniciar sesión para guardar recordatorios.');
+      }
       const id = createId('rem');
       const creatorUid = user.uid;
       const path = `patients/${patientId}/reminders/${id}`;
@@ -1799,11 +1905,11 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         await setDoc(doc(db, `patients/${patientId}/reminders`, id), {
           patientId,
           createdByUid: creatorUid,
-          title: data.title.trim(),
+          title: data.title.trim().slice(0, 100),
           time: data.time,
           days: data.days,
           location: data.location,
-          message: (data.message ?? '').trim(),
+          message: (data.message ?? '').trim().slice(0, 240),
           enabled: data.enabled,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -1843,7 +1949,9 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     async (
       data: Omit<Appointment, 'id' | 'kinesiologistId' | 'createdAt' | 'updatedAt'>,
     ): Promise<Appointment> => {
-      if (!user) throw new Error('Debes iniciar sesión para agendar citas.');
+      if (!user || user.isAnonymous) {
+        throw new Error('Solo el kinesiólogo puede agendar citas.');
+      }
       const id = createId('appt');
       const nowIso = new Date().toISOString();
       const kineId = user.uid;
@@ -1852,9 +1960,9 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         ...data,
         id,
         kinesiologistId: kineId,
-        patientName: data.patientName.trim(),
-        patientEmail: normalizeEmailAddress(data.patientEmail),
-        notes: (data.notes ?? '').trim(),
+        patientName: data.patientName.trim().slice(0, 120),
+        patientEmail: normalizeEmailAddress(data.patientEmail).slice(0, 160),
+        notes: (data.notes ?? '').trim().slice(0, 300),
         createdAt: nowIso,
         updatedAt: nowIso,
       };
@@ -1923,7 +2031,9 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         waterGoalMl?: number;
       },
     ) => {
-      if (!user) return;
+      if (!user) {
+        throw new Error('Tu sesión no está activa. Vuelve a ingresar para guardar tu chequeo diario.');
+      }
       const checkInId = `chk-${date}`;
       const authorUid = user.uid;
       const patientRecord = cloudData.patients.find((p) => p.id === patientId);
