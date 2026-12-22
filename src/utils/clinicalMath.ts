@@ -2384,6 +2384,20 @@ export interface JumpProtocolDefinition {
 export const JUMP_PROTOCOL_CATALOG: readonly JumpProtocolDefinition[] = [
   // --- BIPODAL (2 piernas) ---
   {
+    id: 'sj_hip',
+    stance: 'bipodal',
+    modality: 'single',
+    arms: 'hips',
+    isRepeated3: false,
+    isDrop: false,
+    title: 'Squat Jump (SJ · manos en la cadera)',
+    shortTitle: 'Squat Jump (SJ)',
+    armsLabel: 'Manos en cadera',
+    modalityLabel: '1 salto',
+    description: 'Salto concéntrico puro desde semisentadilla estática sin contramovimiento; base para calcular el Índice de Elasticidad (IE).',
+    accent: 'emerald',
+  },
+  {
     id: 'cmj_hip',
     stance: 'bipodal',
     modality: 'single',
@@ -2987,6 +3001,7 @@ export function validateJumpAssessmentInput(input: {
 export interface JumpTrendPoint {
   date: string;
   label: string;
+  sjHipCm: number | null;
   cmjStandardCm: number | null;
   abalakovCm: number | null;
   rjAvgCm: number | null;
@@ -2999,6 +3014,7 @@ export function buildJumpTrend(records: JumpAssessmentRecord[]): JumpTrendPoint[
     .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt))
     .map((rec) => {
       const resolved = getResolvedJumpProtocols(rec);
+      const sjHip = resolved.sj_hip?.bipodal?.jump1Cm ?? null;
       const cmjHip = resolved.cmj_hip?.bipodal?.jump1Cm ?? rec.cmjStandardCm ?? null;
       const cmjFree = resolved.cmj_free?.bipodal?.jump1Cm ?? rec.abalakovCm ?? null;
       const rjHipSummary = summarizeJumpSeries(resolved.rj3_hip?.bipodal, true);
@@ -3009,6 +3025,7 @@ export function buildJumpTrend(records: JumpAssessmentRecord[]): JumpTrendPoint[
       return {
         date: rec.date,
         label: formatShortDateEs(rec.date),
+        sjHipCm: sjHip,
         cmjStandardCm: cmjHip,
         abalakovCm: cmjFree,
         rjAvgCm: rjHipSummary?.avgCm ?? null,
@@ -3016,6 +3033,511 @@ export function buildJumpTrend(records: JumpAssessmentRecord[]): JumpTrendPoint[
         asymmetryPct: sym?.asymmetryPct ?? null,
       };
     });
+}
+
+// --- Advanced Jump Biomechanics (Direct, Force/Power, Neuromuscular Indices & Reactive) ---
+
+export const JUMP_GRAVITY_MS2 = 9.81;
+
+export interface JumpSeriesBiomechanics {
+  // 1. Direct variables (tv & h)
+  heightCm: number;
+  flightMs: number;
+  takeoffVelocityMs: number; // v0 = g*tv/2 or sqrt(2*g*h)
+  velocitySource: 'flight' | 'height';
+  // 2. Force & Power variables (requiring body mass m in kg)
+  massKg: number | null;
+  peakPowerSayersW: number | null; // (60.7 * h_cm) + (45.3 * m_kg) - 2055
+  meanPowerLewisW: number | null; // sqrt(4.9) * m * g * sqrt(h_m)
+  relativePeakPowerWKg: number | null; // W/kg
+  relativeMeanPowerWKg: number | null; // W/kg
+  mechanicalImpulseNs: number | null; // I = m * v0 (N·s)
+  potentialEnergyJ: number | null; // Ep = m * g * h (J)
+  // 4. Reactive variables (requiring contact time tc in ms)
+  contactTimeMs: number | null;
+  rsiHeightContact: number | null; // h_m / tc_s (m/s)
+  rsiFlightContact: number | null; // tv / tc (ratio)
+  meanReactiveForceRelBw: number | null; // 1 + tv/tc (BW)
+  meanReactiveForceRelNKg: number | null; // g * (1 + tv/tc) (N/kg)
+  meanReactiveForceN: number | null; // m * g * (1 + tv/tc) (N)
+  legStiffnessRelNMKg: number | null; // Dalleau relative stiffness (N/m/kg)
+  legStiffnessKnM: number | null; // Dalleau vertical leg stiffness (kN/m)
+}
+
+export interface JumpElasticityIndexSummary {
+  percent: number;
+  cmjCm: number;
+  sjCm: number;
+  label: string;
+  tone: 'emerald' | 'sky' | 'amber' | 'rose';
+}
+
+export interface JumpBilateralDeficitSummary {
+  percent: number; // ((h_bi - (h_left + h_right)) / (h_left + h_right)) * 100
+  bipodalCm: number;
+  unipodalSumCm: number;
+  leftCm: number;
+  rightCm: number;
+  sourceLabel: string;
+  label: string;
+  tone: 'emerald' | 'sky' | 'amber';
+}
+
+export interface JumpBiomechanicsProfile {
+  massKg: number | null;
+  referenceProtocolId: JumpProtocolId | null;
+  referenceProtocolTitle: string | null;
+  referenceSideLabel: string | null;
+  directAndPower: JumpSeriesBiomechanics | null;
+  elasticityIndex: JumpElasticityIndexSummary | null;
+  armUtilizationIndex: AbalakovContributionSummary | null;
+  armUtilizationDetail: { cmjCm: number; abkCm: number } | null;
+  bilateralDeficit: JumpBilateralDeficitSummary | null;
+  reactiveProtocolId: JumpProtocolId | null;
+  reactiveProtocolTitle: string | null;
+  reactive: JumpSeriesBiomechanics | null;
+}
+
+/**
+ * Resolves the most up-to-date body mass (kg) for a patient from bioimpedance scale records,
+ * clinical evaluations, or the patient's clinical dossier profile.
+ */
+export function resolveEffectivePatientWeightKg(
+  patient: Pick<Patient, 'weightKg'>,
+  bodyCompositions?: ReadonlyArray<Pick<BodyCompositionRecord, 'date' | 'weightKg'>>,
+  evaluations?: ReadonlyArray<Pick<ClinicalEvaluation, 'date' | 'bodyComposition'>>,
+): number | null {
+  const datedWeights: Array<{ date: string; weightKg: number }> = [];
+  if (bodyCompositions) {
+    for (const rec of bodyCompositions) {
+      if (typeof rec.weightKg === 'number' && Number.isFinite(rec.weightKg) && rec.weightKg >= 10 && rec.weightKg <= 350) {
+        datedWeights.push({ date: rec.date, weightKg: rec.weightKg });
+      }
+    }
+  }
+  if (evaluations) {
+    for (const ev of evaluations) {
+      const w = ev.bodyComposition?.weightKg;
+      if (typeof w === 'number' && Number.isFinite(w) && w >= 10 && w <= 350) {
+        datedWeights.push({ date: ev.date, weightKg: w });
+      }
+    }
+  }
+  if (datedWeights.length > 0) {
+    datedWeights.sort((a, b) => b.date.localeCompare(a.date));
+    return Number(datedWeights[0].weightKg.toFixed(1));
+  }
+  if (
+    typeof patient.weightKg === 'number' &&
+    Number.isFinite(patient.weightKg) &&
+    patient.weightKg >= 10 &&
+    patient.weightKg <= 350
+  ) {
+    return Number(patient.weightKg.toFixed(1));
+  }
+  return null;
+}
+
+export function calculateJumpSeriesBiomechanics(input: {
+  heightCm?: number | null;
+  flightMs?: number | null;
+  contactTimeMs?: number | null;
+  massKg?: number | null;
+}): JumpSeriesBiomechanics | null {
+  const rawH =
+    typeof input.heightCm === 'number' && Number.isFinite(input.heightCm) && input.heightCm > 0
+      ? input.heightCm
+      : null;
+  const rawTvMs =
+    typeof input.flightMs === 'number' && Number.isFinite(input.flightMs) && input.flightMs > 0
+      ? input.flightMs
+      : null;
+
+  if (rawH === null && rawTvMs === null) return null;
+
+  const g = JUMP_GRAVITY_MS2;
+  const flightSec =
+    rawTvMs !== null ? rawTvMs / 1000 : Math.sqrt((8 * ((rawH as number) / 100)) / g);
+  const heightM =
+    rawH !== null ? rawH / 100 : (g * flightSec * flightSec) / 8;
+  const heightCm = Number((heightM * 100).toFixed(1));
+  const flightMs = Math.round(flightSec * 1000);
+
+  // 1. Direct variable: takeoff velocity v0
+  const velocitySource: 'flight' | 'height' = rawTvMs !== null ? 'flight' : 'height';
+  const v0Raw = rawTvMs !== null ? (g * flightSec) / 2 : Math.sqrt(2 * g * heightM);
+  const takeoffVelocityMs = Number(v0Raw.toFixed(2));
+
+  // 2. Force & Power variables (with mass m in kg)
+  const validMass =
+    typeof input.massKg === 'number' &&
+    Number.isFinite(input.massKg) &&
+    input.massKg >= 10 &&
+    input.massKg <= 350
+      ? Number(input.massKg.toFixed(1))
+      : null;
+
+  let peakPowerSayersW: number | null = null;
+  let meanPowerLewisW: number | null = null;
+  let relativePeakPowerWKg: number | null = null;
+  let relativeMeanPowerWKg: number | null = null;
+  let mechanicalImpulseNs: number | null = null;
+  let potentialEnergyJ: number | null = null;
+
+  if (validMass !== null) {
+    const sayersRaw = Math.max(0, 60.7 * heightCm + 45.3 * validMass - 2055);
+    const lewisRaw = Math.sqrt(4.9) * validMass * g * Math.sqrt(heightM);
+    peakPowerSayersW = Math.round(sayersRaw);
+    meanPowerLewisW = Math.round(lewisRaw);
+    relativePeakPowerWKg = Number((sayersRaw / validMass).toFixed(1));
+    relativeMeanPowerWKg = Number((lewisRaw / validMass).toFixed(1));
+    mechanicalImpulseNs = Number((validMass * v0Raw).toFixed(1));
+    potentialEnergyJ = Number((validMass * g * heightM).toFixed(1));
+  }
+
+  // 4. Reactive variables (with contact time tc)
+  const validTcMs =
+    typeof input.contactTimeMs === 'number' &&
+    Number.isFinite(input.contactTimeMs) &&
+    input.contactTimeMs >= 50 &&
+    input.contactTimeMs <= 1200
+      ? Math.round(input.contactTimeMs)
+      : null;
+
+  let rsiHeightContact: number | null = null;
+  let rsiFlightContact: number | null = null;
+  let meanReactiveForceRelBw: number | null = null;
+  let meanReactiveForceRelNKg: number | null = null;
+  let meanReactiveForceN: number | null = null;
+  let legStiffnessRelNMKg: number | null = null;
+  let legStiffnessKnM: number | null = null;
+
+  if (validTcMs !== null) {
+    const tcSec = validTcMs / 1000;
+    rsiHeightContact = Number((heightM / tcSec).toFixed(2));
+    rsiFlightContact = Number((flightSec / tcSec).toFixed(2));
+    const forceBw = 1 + flightSec / tcSec;
+    meanReactiveForceRelBw = Number(forceBw.toFixed(2));
+    meanReactiveForceRelNKg = Number((g * forceBw).toFixed(1));
+    if (validMass !== null) {
+      meanReactiveForceN = Math.round(validMass * g * forceBw);
+    }
+
+    // Dalleau et al. (2004) vertical leg stiffness:
+    // K_vert = (m * pi * (tv + tc)) / (tc^2 * ((tv + tc)/pi - tc/4))
+    const denom = tcSec * tcSec * ((flightSec + tcSec) / Math.PI - tcSec / 4);
+    if (denom > 0) {
+      const kRel = (Math.PI * (flightSec + tcSec)) / denom; // N/m/kg
+      if (Number.isFinite(kRel) && kRel > 0) {
+        legStiffnessRelNMKg = Math.round(kRel);
+        if (validMass !== null) {
+          legStiffnessKnM = Number(((kRel * validMass) / 1000).toFixed(2));
+        }
+      }
+    }
+  }
+
+  return {
+    heightCm,
+    flightMs,
+    takeoffVelocityMs,
+    velocitySource,
+    massKg: validMass,
+    peakPowerSayersW,
+    meanPowerLewisW,
+    relativePeakPowerWKg,
+    relativeMeanPowerWKg,
+    mechanicalImpulseNs,
+    potentialEnergyJ,
+    contactTimeMs: validTcMs,
+    rsiHeightContact,
+    rsiFlightContact,
+    meanReactiveForceRelBw,
+    meanReactiveForceRelNKg,
+    meanReactiveForceN,
+    legStiffnessRelNMKg,
+    legStiffnessKnM,
+  };
+}
+
+export function calculateElasticityIndex(
+  cmjCm?: number | null,
+  sjCm?: number | null,
+): JumpElasticityIndexSummary | null {
+  if (
+    typeof cmjCm !== 'number' ||
+    typeof sjCm !== 'number' ||
+    !Number.isFinite(cmjCm) ||
+    !Number.isFinite(sjCm) ||
+    cmjCm <= 0 ||
+    sjCm <= 0
+  ) {
+    return null;
+  }
+  const percent = Number((((cmjCm - sjCm) / sjCm) * 100).toFixed(1));
+  if (percent >= 10 && percent <= 20) {
+    return {
+      percent,
+      cmjCm,
+      sjCm,
+      label: 'Aprovechamiento elástico óptimo (10–20%)',
+      tone: 'emerald',
+    };
+  }
+  if (percent > 20) {
+    return {
+      percent,
+      cmjCm,
+      sjCm,
+      label: 'Alta elasticidad (>20% · reforzar fuerza concéntrica)',
+      tone: 'sky',
+    };
+  }
+  if (percent >= 5) {
+    return {
+      percent,
+      cmjCm,
+      sjCm,
+      label: 'Elasticidad moderada (5–10% · potenciar CEA)',
+      tone: 'amber',
+    };
+  }
+  return {
+    percent,
+    cmjCm,
+    sjCm,
+    label: 'Déficit elástico (<5% · priorizar pliometría)',
+    tone: 'rose',
+  };
+}
+
+export function calculateBilateralDeficit(
+  bipodalCm?: number | null,
+  leftCm?: number | null,
+  rightCm?: number | null,
+  sourceLabel = 'CMJ cadera',
+): JumpBilateralDeficitSummary | null {
+  if (
+    typeof bipodalCm !== 'number' ||
+    typeof leftCm !== 'number' ||
+    typeof rightCm !== 'number' ||
+    !Number.isFinite(bipodalCm) ||
+    !Number.isFinite(leftCm) ||
+    !Number.isFinite(rightCm) ||
+    bipodalCm <= 0 ||
+    leftCm <= 0 ||
+    rightCm <= 0
+  ) {
+    return null;
+  }
+  const unipodalSumCm = Number((leftCm + rightCm).toFixed(1));
+  const percent = Number((((bipodalCm - unipodalSumCm) / unipodalSumCm) * 100).toFixed(1));
+
+  if (percent >= 0) {
+    return {
+      percent,
+      bipodalCm,
+      unipodalSumCm,
+      leftCm,
+      rightCm,
+      sourceLabel,
+      label: 'Facilitación bilateral (sin déficit)',
+      tone: 'emerald',
+    };
+  }
+  if (percent >= -15) {
+    return {
+      percent,
+      bipodalCm,
+      unipodalSumCm,
+      leftCm,
+      rightCm,
+      sourceLabel,
+      label: 'Déficit bilateral fisiológico (0 a -15%)',
+      tone: 'sky',
+    };
+  }
+  return {
+    percent,
+    bipodalCm,
+    unipodalSumCm,
+    leftCm,
+    rightCm,
+    sourceLabel,
+    label: 'Déficit bilateral marcado (<-15%)',
+    tone: 'amber',
+  };
+}
+
+export function buildJumpBiomechanicsProfile(
+  record: JumpAssessmentRecord,
+  massKg?: number | null,
+): JumpBiomechanicsProfile {
+  const resolved = getResolvedJumpProtocols(record);
+  const validMass =
+    typeof massKg === 'number' && Number.isFinite(massKg) && massKg >= 10 && massKg <= 350
+      ? Number(massKg.toFixed(1))
+      : null;
+
+  const getPrimaryMetrics = (
+    id: JumpProtocolId,
+  ): {
+    heightCm: number | null;
+    flightMs: number | null;
+    contactTimeMs: number | null;
+    sideLabel: string | null;
+  } | null => {
+    const def = getJumpProtocolDefinition(id);
+    const data = resolved[id];
+    if (!data) return null;
+    if (def.stance === 'bipodal') {
+      const s = summarizeJumpSeries(data.bipodal, def.isRepeated3);
+      if (!s || (s.primaryCm === null && s.primaryFlightMs === null)) return null;
+      return {
+        heightCm: s.primaryCm,
+        flightMs: s.primaryFlightMs,
+        contactTimeMs: s.contactTimeMs,
+        sideLabel: null,
+      };
+    }
+    const l = summarizeJumpSeries(data.left, def.isRepeated3);
+    const r = summarizeJumpSeries(data.right, def.isRepeated3);
+    const lScore = l?.primaryCm ?? l?.primaryFlightMs ?? -1;
+    const rScore = r?.primaryCm ?? r?.primaryFlightMs ?? -1;
+    if (lScore <= 0 && rScore <= 0) return null;
+    const pickLeft = lScore >= rScore;
+    const chosen = pickLeft ? l : r;
+    if (!chosen) return null;
+    return {
+      heightCm: chosen.primaryCm,
+      flightMs: chosen.primaryFlightMs,
+      contactTimeMs: chosen.contactTimeMs,
+      sideLabel: pickLeft ? 'Pierna izquierda' : 'Pierna derecha',
+    };
+  };
+
+  // 1 & 2. Pick primary reference jump for direct + force/power metrics
+  const refPriority: JumpProtocolId[] = [
+    'cmj_hip',
+    'cmj_free',
+    'sj_hip',
+    'dj_hip',
+    'dj_free',
+    'rj3_hip',
+    'rj3_free',
+    'dj3_hip',
+    'dj3_free',
+    'sl_cmj_hip',
+    'sl_cmj_free',
+    'sl_dj_hip',
+    'sl_dj_free',
+    'sl_rj3_hip',
+    'sl_rj3_free',
+    'sl_dj3_hip',
+    'sl_dj3_free',
+  ];
+
+  let referenceProtocolId: JumpProtocolId | null = null;
+  let referenceProtocolTitle: string | null = null;
+  let referenceSideLabel: string | null = null;
+  let directAndPower: JumpSeriesBiomechanics | null = null;
+
+  for (const id of refPriority) {
+    const m = getPrimaryMetrics(id);
+    if (m) {
+      const bio = calculateJumpSeriesBiomechanics({
+        heightCm: m.heightCm,
+        flightMs: m.flightMs,
+        contactTimeMs: m.contactTimeMs,
+        massKg: validMass,
+      });
+      if (bio) {
+        referenceProtocolId = id;
+        referenceProtocolTitle = getJumpProtocolDefinition(id).shortTitle;
+        referenceSideLabel = m.sideLabel;
+        directAndPower = bio;
+        break;
+      }
+    }
+  }
+
+  // 3. Neuromuscular comparative indices
+  const sjCm = summarizeJumpSeries(resolved.sj_hip?.bipodal, false)?.primaryCm ?? null;
+  const cmjHipCm = summarizeJumpSeries(resolved.cmj_hip?.bipodal, false)?.primaryCm ?? null;
+  const cmjFreeCm = summarizeJumpSeries(resolved.cmj_free?.bipodal, false)?.primaryCm ?? null;
+
+  const elasticityIndex = calculateElasticityIndex(cmjHipCm, sjCm);
+  const armUtilizationIndex = calculateAbalakovContribution(cmjHipCm, cmjFreeCm);
+  const armUtilizationDetail =
+    armUtilizationIndex && cmjHipCm !== null && cmjFreeCm !== null
+      ? { cmjCm: cmjHipCm, abkCm: cmjFreeCm }
+      : null;
+
+  const slHipLeft = summarizeJumpSeries(resolved.sl_cmj_hip?.left, false)?.primaryCm ?? null;
+  const slHipRight = summarizeJumpSeries(resolved.sl_cmj_hip?.right, false)?.primaryCm ?? null;
+  const slFreeLeft = summarizeJumpSeries(resolved.sl_cmj_free?.left, false)?.primaryCm ?? null;
+  const slFreeRight = summarizeJumpSeries(resolved.sl_cmj_free?.right, false)?.primaryCm ?? null;
+
+  const bilateralDeficit =
+    calculateBilateralDeficit(cmjHipCm, slHipLeft, slHipRight, 'CMJ cadera') ??
+    calculateBilateralDeficit(cmjFreeCm, slFreeLeft, slFreeRight, 'Abalakov / brazos libres');
+
+  // 4. Reactive variables (first protocol with contactTimeMs recorded)
+  const reactivePriority: JumpProtocolId[] = [
+    'dj_hip',
+    'dj_free',
+    'rj3_hip',
+    'rj3_free',
+    'dj3_hip',
+    'dj3_free',
+    'sl_dj_hip',
+    'sl_dj_free',
+    'sl_rj3_hip',
+    'sl_rj3_free',
+    'sl_dj3_hip',
+    'sl_dj3_free',
+    'cmj_hip',
+    'cmj_free',
+  ];
+
+  let reactiveProtocolId: JumpProtocolId | null = null;
+  let reactiveProtocolTitle: string | null = null;
+  let reactive: JumpSeriesBiomechanics | null = null;
+
+  for (const id of reactivePriority) {
+    const m = getPrimaryMetrics(id);
+    if (m && m.contactTimeMs !== null) {
+      const bio = calculateJumpSeriesBiomechanics({
+        heightCm: m.heightCm,
+        flightMs: m.flightMs,
+        contactTimeMs: m.contactTimeMs,
+        massKg: validMass,
+      });
+      if (bio && bio.rsiHeightContact !== null) {
+        reactiveProtocolId = id;
+        reactiveProtocolTitle = m.sideLabel
+          ? `${getJumpProtocolDefinition(id).shortTitle} (${m.sideLabel})`
+          : getJumpProtocolDefinition(id).shortTitle;
+        reactive = bio;
+        break;
+      }
+    }
+  }
+
+  return {
+    massKg: validMass,
+    referenceProtocolId,
+    referenceProtocolTitle,
+    referenceSideLabel,
+    directAndPower,
+    elasticityIndex,
+    armUtilizationIndex,
+    armUtilizationDetail,
+    bilateralDeficit,
+    reactiveProtocolId,
+    reactiveProtocolTitle,
+    reactive,
+  };
 }
 
 export function formatClinicalSaveError(

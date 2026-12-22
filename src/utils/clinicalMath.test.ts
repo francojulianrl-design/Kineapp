@@ -4,14 +4,18 @@ import {
   addDaysIso,
   buildDailyReadinessTrend,
   buildExercisesByDateMap,
+  buildJumpBiomechanicsProfile,
   buildMonthlyCalendarGrid,
   buildPatientDiagnosisSyncPatch,
   buildPatientWeeklyPlan,
   calculateAdherencePercent,
   calculateAgeFromBirthDate,
+  calculateBilateralDeficit,
   calculateBmi,
   calculateBodyCompositionSummary,
+  calculateElasticityIndex,
   calculateEvaluationDelta,
+  calculateJumpSeriesBiomechanics,
   calculatePainTrend,
   calculatePatientSessionMetrics,
   calculateStreakDays,
@@ -36,6 +40,7 @@ import {
   inferPatientSex,
   isKinesiologistEmail,
   normalizeEmailAddress,
+  resolveEffectivePatientWeightKg,
   resolvePatientTreatmentZones,
   resolveRoleForAuthenticatedEmail,
   resolveSyncedPatientDiagnoses,
@@ -58,6 +63,7 @@ import type {
   ClinicalEvaluation,
   ClinicalEvolution,
   DailyCheckIn,
+  JumpAssessmentRecord,
   Patient,
   PrescribedExercise,
   WorkoutLog,
@@ -1405,3 +1411,100 @@ test('daily wellness, Borg CR-10 RPE, hydration goals, validators, and readiness
   assert.equal(trend[1].wellnessTotal, 22);
   assert.equal(trend[1].waterLiters, 2);
 });
+
+test('jump biomechanics computes direct velocity, force/power, neuromuscular indices (IE, IUB, DBL), reactive RSI & Dalleau stiffness', () => {
+  // 1. Direct & Force/Power variables for 70 kg athlete jumping 35 cm (tv = 534 ms)
+  const bio = calculateJumpSeriesBiomechanics({
+    heightCm: 35,
+    flightMs: 534,
+    contactTimeMs: 200,
+    massKg: 70,
+  });
+  assert.ok(bio !== null);
+  // v0 = 9.81 * 0.534 / 2 = 2.61927 -> ~2.62 m/s
+  assert.equal(bio.takeoffVelocityMs, 2.62);
+  assert.equal(bio.velocitySource, 'flight');
+  // Sayers Peak Power = 60.7 * 35 + 45.3 * 70 - 2055 = 2124.5 + 3171 - 2055 = 3240.5 -> 3241 W
+  assert.equal(bio.peakPowerSayersW, 3241);
+  // Relative Peak Power = 3240.5 / 70 = 46.29 -> 46.3 W/kg
+  assert.equal(bio.relativePeakPowerWKg, 46.3);
+  // Lewis Mean Power = sqrt(4.9) * 70 * 9.81 * sqrt(0.35) = ~900 W
+  assert.ok(bio.meanPowerLewisW !== null && bio.meanPowerLewisW > 880 && bio.meanPowerLewisW < 920);
+  // Mechanical Impulse I = m * v0 = 70 * 2.61927 = ~183.3 N·s
+  assert.ok(bio.mechanicalImpulseNs !== null && Math.abs(bio.mechanicalImpulseNs - 183.3) <= 0.5);
+  // Potential Energy Ep = m * g * h = 70 * 9.81 * 0.35 = 240.3 J
+  assert.equal(bio.potentialEnergyJ, 240.3);
+  // Reactive RSI: h_m / tc = 0.35 / 0.20 = 1.75 m/s; tv / tc = 0.534 / 0.20 = 2.67
+  assert.equal(bio.rsiHeightContact, 1.75);
+  assert.equal(bio.rsiFlightContact, 2.67);
+  // Mean relative force = 1 + tv/tc = 3.67 BW
+  assert.equal(bio.meanReactiveForceRelBw, 3.67);
+  assert.ok(bio.meanReactiveForceRelNKg !== null && Math.abs(bio.meanReactiveForceRelNKg - 36.0) <= 0.5);
+  // Dalleau leg stiffness should be realistic (~15–35 kN/m)
+  assert.ok(bio.legStiffnessKnM !== null && bio.legStiffnessKnM > 15 && bio.legStiffnessKnM < 35);
+
+  // Without massKg, direct v0 and RSI still compute while force/power remain null
+  const noMassBio = calculateJumpSeriesBiomechanics({
+    heightCm: 30,
+    flightMs: null,
+    contactTimeMs: 220,
+    massKg: null,
+  });
+  assert.ok(noMassBio !== null);
+  assert.equal(noMassBio.velocitySource, 'height');
+  assert.equal(noMassBio.takeoffVelocityMs, 2.43); // sqrt(2 * 9.81 * 0.30) = 2.426
+  assert.equal(noMassBio.peakPowerSayersW, null);
+  assert.equal(noMassBio.rsiHeightContact, 1.36);
+
+  // 2. Neuromuscular Indices: IE (cmj, sj), DBL
+  const ie = calculateElasticityIndex(34.5, 30); // (34.5 - 30) / 30 * 100 = 15%
+  assert.ok(ie !== null);
+  assert.equal(ie.percent, 15);
+  assert.equal(ie.tone, 'emerald');
+
+  const dbl = calculateBilateralDeficit(34, 18, 18); // (34 - 36) / 36 * 100 = -5.6%
+  assert.ok(dbl !== null);
+  assert.equal(dbl.percent, -5.6);
+  assert.equal(dbl.unipodalSumCm, 36);
+
+  // 3. Effective patient weight resolution picks the newest bodyComposition/evaluation over patient profile
+  const resolvedWeight = resolveEffectivePatientWeightKg(
+    { weightKg: 72 },
+    [
+      {
+        date: '2026-12-20',
+        weightKg: 68.5,
+      },
+    ],
+    [],
+  );
+  assert.equal(resolvedWeight, 68.5);
+
+  // 4. Full profile builder aggregates all 4 sections cleanly
+  const jumpRec: JumpAssessmentRecord = {
+    id: 'jmp-bio-1',
+    patientId: 'p-1',
+    kinesiologistId: 'k-1',
+    date: '2026-12-21',
+    protocols: {
+      sj_hip: { bipodal: { jump1Cm: 30, jump1FlightMs: 495 } },
+      cmj_hip: { bipodal: { jump1Cm: 34.5, jump1FlightMs: 530 } },
+      cmj_free: { bipodal: { jump1Cm: 39.7, jump1FlightMs: 569 } },
+      sl_cmj_hip: {
+        left: { jump1Cm: 18.2, jump1FlightMs: 385 },
+        right: { jump1Cm: 17.8, jump1FlightMs: 381 },
+      },
+      dj_hip: { dropHeightCm: 30, bipodal: { jump1Cm: 32, jump1FlightMs: 511, contactTimeMs: 195 } },
+    },
+    createdAt: '2026-12-21T10:00:00Z',
+  };
+  const profile = buildJumpBiomechanicsProfile(jumpRec, 70);
+  assert.equal(profile.referenceProtocolId, 'cmj_hip');
+  assert.ok(profile.directAndPower !== null && profile.directAndPower.peakPowerSayersW !== null);
+  assert.ok(profile.elasticityIndex !== null && profile.elasticityIndex.percent === 15);
+  assert.ok(profile.armUtilizationIndex !== null && profile.armUtilizationIndex.percent > 14);
+  assert.ok(profile.bilateralDeficit !== null && profile.bilateralDeficit.percent < 0);
+  assert.equal(profile.reactiveProtocolId, 'dj_hip');
+  assert.ok(profile.reactive !== null && profile.reactive.rsiHeightContact !== null);
+});
+

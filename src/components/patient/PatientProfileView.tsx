@@ -16,7 +16,9 @@ import {
   formatIsoDate,
   formatShortDateEs,
   getDayShortFromIso,
+  resolveEffectivePatientWeightKg,
 } from '../../utils/clinicalMath';
+import { JumpBiomechanicsPanel } from '../shared/JumpBiomechanicsPanel';
 
 interface PatientProfileViewProps {
   patient: Patient;
@@ -65,10 +67,17 @@ function getBmiMarkerPercent(bmiValue: number): number {
 }
 
 export function PatientProfileView({ patient }: PatientProfileViewProps) {
-  const { appointments, getEvaluations, getEvolutions, getBodyCompositions } = useClinicalStore();
+  const {
+    appointments,
+    getEvaluations,
+    getEvolutions,
+    getBodyCompositions,
+    getJumpAssessments,
+  } = useClinicalStore();
   const evaluations = getEvaluations(patient.id);
   const evolutions = getEvolutions(patient.id);
   const bodyCompositions = getBodyCompositions(patient.id);
+  const jumpAssessments = getJumpAssessments(patient.id);
   const todayIso = useMemo(() => formatIsoDate(new Date()), []);
 
   const displayAge = calculateAgeFromBirthDate(patient.birthDate, todayIso) ?? patient.age;
@@ -97,8 +106,21 @@ export function PatientProfileView({ patient }: PatientProfileViewProps) {
     return candidates[0];
   }, [bodyCompositions, evaluations]);
 
-  const effectiveWeightKg = patient.weightKg ?? latestBodyComp?.weightKg;
+  const effectiveWeightKg = useMemo(
+    () =>
+      resolveEffectivePatientWeightKg(patient, bodyCompositions, evaluations) ??
+      latestBodyComp?.weightKg ??
+      undefined,
+    [patient, bodyCompositions, evaluations, latestBodyComp?.weightKg],
+  );
   const effectiveHeightCm = patient.heightCm ?? latestBodyComp?.heightCm;
+  const latestJump = useMemo(
+    () =>
+      [...jumpAssessments].sort(
+        (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt),
+      )[0] ?? null,
+    [jumpAssessments],
+  );
 
   const bmi = useMemo(
     () => calculateBmi(effectiveWeightKg, effectiveHeightCm),
@@ -561,6 +583,27 @@ export function PatientProfileView({ patient }: PatientProfileViewProps) {
                   </div>
                 </div>
               )}
+            </section>
+          )}
+
+          {/* Latest Jump Biomechanics Profile in Patient Ficha */}
+          {latestJump && (
+            <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-[#18181B]">
+                    Evaluación biomecánica de saltos
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                    Último control ({formatShortDateEs(latestJump.date)}) · Potencia, impulso, índices neuromusculares y reactividad
+                  </p>
+                </div>
+              </div>
+              <JumpBiomechanicsPanel
+                record={latestJump}
+                weightKg={effectiveWeightKg}
+                audience="patient"
+              />
             </section>
           )}
         </div>

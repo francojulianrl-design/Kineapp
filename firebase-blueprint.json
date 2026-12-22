@@ -718,7 +718,7 @@
         },
         "protocols": {
           "type": "object",
-          "description": "Mapa de hasta 16 protocolos (cmj_hip, cmj_free, rj3_hip, rj3_free, dj_hip, dj_free, dj3_hip, dj3_free, sl_cmj_hip, sl_cmj_free, sl_rj3_hip, sl_rj3_free, sl_dj_hip, sl_dj_free, sl_dj3_hip, sl_dj3_free) con altura (cm), tiempo de vuelo (ms), altura de caída (cm), contacto (ms) y metadatos de video MP4 (videoId/videoUrl/videoName)."
+          "description": "Mapa de hasta 17 protocolos (sj_hip, cmj_hip, cmj_free, rj3_hip, rj3_free, dj_hip, dj_free, dj3_hip, dj3_free, sl_cmj_hip, sl_cmj_free, sl_rj3_hip, sl_rj3_free, sl_dj_hip, sl_dj_free, sl_dj3_hip, sl_dj3_free) con altura (cm), tiempo de vuelo (ms), altura de caída (cm), contacto (ms) y metadatos de video MP4 (videoId/videoUrl/videoName)."
         },
         "cmjStandardCm": {
           "type": "number",

@@ -340,13 +340,14 @@ service cloud.firestore {
     function isValidJumpProtocolsMap(protocols) {
       return protocols is map
         && protocols.size() >= 1
-        && protocols.size() <= 16
+        && protocols.size() <= 17
         && protocols.keys().hasOnly([
-          'cmj_hip', 'cmj_free', 'rj3_hip', 'rj3_free',
+          'sj_hip', 'cmj_hip', 'cmj_free', 'rj3_hip', 'rj3_free',
           'dj_hip', 'dj_free', 'dj3_hip', 'dj3_free',
           'sl_cmj_hip', 'sl_cmj_free', 'sl_rj3_hip', 'sl_rj3_free',
           'sl_dj_hip', 'sl_dj_free', 'sl_dj3_hip', 'sl_dj3_free'
         ])
+        && (!('sj_hip' in protocols) || isValidJumpProtocol(protocols.sj_hip))
         && (!('cmj_hip' in protocols) || isValidJumpProtocol(protocols.cmj_hip))
         && (!('cmj_free' in protocols) || isValidJumpProtocol(protocols.cmj_free))
         && (!('rj3_hip' in protocols) || isValidJumpProtocol(protocols.rj3_hip))

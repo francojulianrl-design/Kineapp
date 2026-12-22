@@ -286,6 +286,7 @@ export type JumpProtocolModality = 'single' | 'repeated3' | 'drop1' | 'drop3';
 export type JumpProtocolArms = 'hips' | 'free';
 
 export type JumpProtocolId =
+  | 'sj_hip'
   | 'cmj_hip'
   | 'cmj_free'
   | 'rj3_hip'

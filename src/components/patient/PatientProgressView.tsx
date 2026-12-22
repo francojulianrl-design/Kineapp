@@ -70,10 +70,12 @@ import {
   getResolvedJumpProtocols,
   getSessionDurationForDate,
   hasJumpProtocolValues,
+  resolveEffectivePatientWeightKg,
   resolveLatestSessionInternalLoad,
   summarizeJumpSeries,
   type DailyReadinessTrendPoint,
 } from '../../utils/clinicalMath';
+import { JumpBiomechanicsPanel } from '../shared/JumpBiomechanicsPanel';
 
 interface PatientProgressViewProps {
   patient: Patient;
@@ -155,6 +157,7 @@ function RpeTooltipContent({
 export function PatientProgressView({ patient }: PatientProgressViewProps) {
   const {
     appointments,
+    getBodyCompositions,
     getDailyCheckIns,
     getEvolutions,
     getEvaluations,
@@ -186,9 +189,15 @@ export function PatientProgressView({ patient }: PatientProgressViewProps) {
 
   const evolutions = getEvolutions(patient.id);
   const evaluations = getEvaluations(patient.id);
+  const bodyCompositions = getBodyCompositions(patient.id);
   const jumpRecords = getJumpAssessments(patient.id);
   const logs = getWorkoutLogs(patient.id);
   const dailyCheckIns = getDailyCheckIns(patient.id);
+
+  const effectiveWeightKg = useMemo(
+    () => resolveEffectivePatientWeightKg(patient, bodyCompositions, evaluations),
+    [patient, bodyCompositions, evaluations],
+  );
 
   const sortedJumpRecords = useMemo(
     () =>
@@ -199,6 +208,10 @@ export function PatientProgressView({ patient }: PatientProgressViewProps) {
   );
   const latestJump = sortedJumpRecords[0] ?? null;
   const jumpTrend = useMemo(() => buildJumpTrend(jumpRecords), [jumpRecords]);
+  const hasSjTrend = useMemo(
+    () => jumpTrend.some((pt) => pt.sjHipCm !== null),
+    [jumpTrend],
+  );
 
   // Resolve the latest & previous entry per protocol across all recorded evaluations
   const latestByProtocol = useMemo(() => {
@@ -1020,6 +1033,13 @@ export function PatientProgressView({ patient }: PatientProgressViewProps) {
               </div>
             )}
 
+            {/* 4-section Biomechanical Performance Profile (Direct, Force/Power, Neuromuscular Indices, Reactive) */}
+            <JumpBiomechanicsPanel
+              record={latestJump}
+              weightKg={effectiveWeightKg}
+              audience="patient"
+            />
+
             {latestJump.notes && (
               <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl px-4 py-3 leading-relaxed">
                 <span className="font-semibold text-[#18181B]">Observación kinésica: </span>
@@ -1038,6 +1058,12 @@ export function PatientProgressView({ patient }: PatientProgressViewProps) {
                     Evolución de altura de salto (cm)
                   </h3>
                   <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
+                    {hasSjTrend && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-full bg-[#15803D]" />
+                        Squat Jump (SJ)
+                      </span>
+                    )}
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-2.5 h-2.5 rounded-full bg-[#0F766E]" />
                       CMJ cadera
@@ -1074,6 +1100,7 @@ export function PatientProgressView({ patient }: PatientProgressViewProps) {
                       <Tooltip
                         formatter={(val, name) => {
                           const labelMap: Record<string, string> = {
+                            sjHipCm: 'Squat Jump (SJ)',
                             cmjStandardCm: 'CMJ cadera',
                             abalakovCm: 'Abalakov (ABK)',
                             rjAvgCm: 'Prom. 3 saltos',
@@ -1086,6 +1113,17 @@ export function PatientProgressView({ patient }: PatientProgressViewProps) {
                         }}
                         contentStyle={{ borderRadius: '12px', borderColor: '#E2E8F0', fontSize: '12px' }}
                       />
+                      {hasSjTrend && (
+                        <Line
+                          type="monotone"
+                          dataKey="sjHipCm"
+                          stroke="#15803D"
+                          strokeWidth={2.2}
+                          dot={{ r: 3.5, fill: '#15803D' }}
+                          connectNulls
+                          isAnimationActive={false}
+                        />
+                      )}
                       <Line
                         type="monotone"
                         dataKey="cmjStandardCm"
@@ -1431,6 +1469,7 @@ export function PatientProgressView({ patient }: PatientProgressViewProps) {
           patientId={patient.id}
           protocolId={selectedJumpProtocolId}
           records={jumpRecords}
+          weightKg={effectiveWeightKg}
           onClose={() => setSelectedJumpProtocolId(null)}
         />
       )}

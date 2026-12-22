@@ -24,6 +24,9 @@ import type {
 } from '../../types/clinical';
 import {
   calculateAbalakovContribution,
+  calculateBilateralDeficit,
+  calculateElasticityIndex,
+  calculateJumpSeriesBiomechanics,
   calculateUnilateralJumpSymmetry,
   formatFullDateEs,
   formatShortDateEs,
@@ -31,6 +34,7 @@ import {
   getResolvedJumpProtocols,
   summarizeJumpSeries,
 } from '../../utils/clinicalMath';
+import { JumpSeriesBiomechanicsGrid } from './JumpBiomechanicsPanel';
 import {
   MAX_CLOUD_VIDEO_BYTES,
   downloadJumpVideoFromCloud,
@@ -50,6 +54,7 @@ interface JumpDetailModalProps {
   protocolId: JumpProtocolId;
   records: JumpAssessmentRecord[];
   initialRecordId?: string;
+  weightKg?: number | null;
   canUploadToCloud?: boolean;
   onClose: () => void;
 }
@@ -76,6 +81,7 @@ export function JumpDetailModal({
   protocolId,
   records,
   initialRecordId,
+  weightKg = null,
   canUploadToCloud = false,
   onClose,
 }: JumpDetailModalProps) {
@@ -497,6 +503,69 @@ export function JumpDetailModal({
       bipodalSummary?.primaryCm ?? undefined,
     );
   }, [activeEntry, def.arms, def.stance, def.isRepeated3, protocolId, bipodalSummary]);
+
+  const elasticityIndex = useMemo(() => {
+    if (!activeEntry || (protocolId !== 'cmj_hip' && protocolId !== 'sj_hip')) return null;
+    const sjSummary = summarizeJumpSeries(activeEntry.allProtocols.sj_hip?.bipodal, false);
+    const cmjSummary = summarizeJumpSeries(activeEntry.allProtocols.cmj_hip?.bipodal, false);
+    return calculateElasticityIndex(cmjSummary?.primaryCm, sjSummary?.primaryCm);
+  }, [activeEntry, protocolId]);
+
+  const bilateralDeficit = useMemo(() => {
+    if (!activeEntry) return null;
+    if (protocolId === 'cmj_hip' || protocolId === 'sl_cmj_hip') {
+      const bi = summarizeJumpSeries(activeEntry.allProtocols.cmj_hip?.bipodal, false);
+      const slL = summarizeJumpSeries(activeEntry.allProtocols.sl_cmj_hip?.left, false);
+      const slR = summarizeJumpSeries(activeEntry.allProtocols.sl_cmj_hip?.right, false);
+      return calculateBilateralDeficit(bi?.primaryCm, slL?.primaryCm, slR?.primaryCm);
+    }
+    if (protocolId === 'cmj_free' || protocolId === 'sl_cmj_free') {
+      const bi = summarizeJumpSeries(activeEntry.allProtocols.cmj_free?.bipodal, false);
+      const slL = summarizeJumpSeries(activeEntry.allProtocols.sl_cmj_free?.left, false);
+      const slR = summarizeJumpSeries(activeEntry.allProtocols.sl_cmj_free?.right, false);
+      return calculateBilateralDeficit(bi?.primaryCm, slL?.primaryCm, slR?.primaryCm);
+    }
+    return null;
+  }, [activeEntry, protocolId]);
+
+  const bipodalBio = useMemo(
+    () =>
+      bipodalSummary
+        ? calculateJumpSeriesBiomechanics({
+            heightCm: bipodalSummary.primaryCm,
+            flightMs: bipodalSummary.primaryFlightMs,
+            contactTimeMs: bipodalSummary.contactTimeMs,
+            massKg: weightKg,
+          })
+        : null,
+    [bipodalSummary, weightKg],
+  );
+
+  const leftBio = useMemo(
+    () =>
+      leftSummary
+        ? calculateJumpSeriesBiomechanics({
+            heightCm: leftSummary.primaryCm,
+            flightMs: leftSummary.primaryFlightMs,
+            contactTimeMs: leftSummary.contactTimeMs,
+            massKg: weightKg,
+          })
+        : null,
+    [leftSummary, weightKg],
+  );
+
+  const rightBio = useMemo(
+    () =>
+      rightSummary
+        ? calculateJumpSeriesBiomechanics({
+            heightCm: rightSummary.primaryCm,
+            flightMs: rightSummary.primaryFlightMs,
+            contactTimeMs: rightSummary.contactTimeMs,
+            massKg: weightKg,
+          })
+        : null,
+    [rightSummary, weightKg],
+  );
 
   const renderSeriesDetail = (
     summary: ReturnType<typeof summarizeJumpSeries>,
@@ -948,7 +1017,7 @@ export function JumpDetailModal({
             <div className="space-y-4">
               {def.stance === 'bipodal' ? (
                 <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
                       {def.isRepeated3 ? (
                         <Repeat className="w-4 h-4 text-violet-600" />
@@ -957,16 +1026,35 @@ export function JumpDetailModal({
                       )}
                       <span>Resultados biomecánicos</span>
                     </div>
-                    {armContribution && (
-                      <span
-                        className={`px-2.5 py-0.5 rounded-md border text-[11px] font-mono tabular-nums font-semibold ${toneClasses(armContribution.tone)}`}
-                      >
-                        {armContribution.percent >= 0 ? '+' : ''}
-                        {armContribution.percent.toFixed(1).replace('.', ',')}% aporte brazos
-                      </span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {elasticityIndex && (
+                        <span
+                          className={`px-2.5 py-0.5 rounded-md border text-[11px] font-mono tabular-nums font-semibold ${toneClasses(elasticityIndex.tone)}`}
+                        >
+                          IE {elasticityIndex.percent >= 0 ? '+' : ''}
+                          {elasticityIndex.percent.toFixed(1).replace('.', ',')}%
+                        </span>
+                      )}
+                      {armContribution && (
+                        <span
+                          className={`px-2.5 py-0.5 rounded-md border text-[11px] font-mono tabular-nums font-semibold ${toneClasses(armContribution.tone)}`}
+                        >
+                          IUB {armContribution.percent >= 0 ? '+' : ''}
+                          {armContribution.percent.toFixed(1).replace('.', ',')}%
+                        </span>
+                      )}
+                      {bilateralDeficit && (
+                        <span
+                          className={`px-2.5 py-0.5 rounded-md border text-[11px] font-mono tabular-nums font-semibold ${toneClasses(bilateralDeficit.tone)}`}
+                        >
+                          DBL {bilateralDeficit.percent >= 0 ? '+' : ''}
+                          {bilateralDeficit.percent.toFixed(1).replace('.', ',')}%
+                        </span>
+                      )}
+                    </div>
                   </div>
                   {renderSeriesDetail(bipodalSummary, def.isRepeated3 ? 'violet' : 'teal')}
+                  {bipodalBio && <JumpSeriesBiomechanicsGrid biomechanics={bipodalBio} />}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -976,12 +1064,26 @@ export function JumpDetailModal({
                         Pierna izquierda
                       </p>
                       {renderSeriesDetail(leftSummary, 'teal')}
+                      {leftBio && (
+                        <JumpSeriesBiomechanicsGrid
+                          biomechanics={leftBio}
+                          sideLabel="Izquierda"
+                          compact
+                        />
+                      )}
                     </div>
                     <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-2.5">
                       <p className="text-xs font-bold text-[#B45309] uppercase tracking-wide">
                         Pierna derecha
                       </p>
                       {renderSeriesDetail(rightSummary, 'amber')}
+                      {rightBio && (
+                        <JumpSeriesBiomechanicsGrid
+                          biomechanics={rightBio}
+                          sideLabel="Derecha"
+                          compact
+                        />
+                      )}
                     </div>
                   </div>
 
@@ -996,6 +1098,23 @@ export function JumpDetailModal({
                       <span className="font-mono tabular-nums font-bold">
                         Asimetría {unilateralSymmetry.asymmetryPct.toFixed(1).replace('.', ',')}% ·
                         LSI {unilateralSymmetry.lsiPct.toFixed(1).replace('.', ',')}%
+                      </span>
+                    </div>
+                  )}
+
+                  {bilateralDeficit && (
+                    <div
+                      className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs font-medium ${toneClasses(bilateralDeficit.tone)}`}
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Scale className="w-4 h-4" />
+                        Déficit Bilateral (DBL) · {bilateralDeficit.label}
+                      </span>
+                      <span className="font-mono tabular-nums font-bold">
+                        {bilateralDeficit.percent >= 0 ? '+' : ''}
+                        {bilateralDeficit.percent.toFixed(1).replace('.', ',')}% (Bip{' '}
+                        {formatCm(bilateralDeficit.bipodalCm)} vs Σ Uni{' '}
+                        {formatCm(bilateralDeficit.unipodalSumCm)})
                       </span>
                     </div>
                   )}

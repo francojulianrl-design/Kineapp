@@ -47,10 +47,12 @@ import {
   prepareAndUploadJumpVideo,
 } from '../../utils/jumpVideoStorage';
 import { JumpDetailModal } from '../shared/JumpDetailModal';
+import { JumpBiomechanicsPanel } from '../shared/JumpBiomechanicsPanel';
 
 interface PatientJumpTestsTabProps {
   patient: Patient;
   records: JumpAssessmentRecord[];
+  weightKg?: number | null;
   onAddRecord: (
     data: Omit<JumpAssessmentRecord, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
   ) => Promise<void>;
@@ -224,8 +226,8 @@ const MODALITY_GROUPS: ReadonlyArray<{
 }> = [
   {
     modality: 'single',
-    heading: '1 Salto vertical (CMJ)',
-    subtitle: 'Manos en la cintura / cadera y con brazos libres (Abalakov).',
+    heading: '1 Salto vertical (SJ, CMJ y Abalakov)',
+    subtitle: 'Squat Jump concéntrico (SJ), CMJ manos en cadera y brazos libres (Abalakov).',
   },
   {
     modality: 'repeated3',
@@ -244,12 +246,17 @@ const MODALITY_GROUPS: ReadonlyArray<{
   },
 ];
 
+const BIPODAL_TOTAL_COUNT = JUMP_PROTOCOL_CATALOG.filter((p) => p.stance === 'bipodal').length;
+const UNIPODAL_TOTAL_COUNT = JUMP_PROTOCOL_CATALOG.filter((p) => p.stance === 'unipodal').length;
+
 export function PatientJumpTestsTab({
   patient,
   records,
+  weightKg,
   onAddRecord,
   onDeleteRecord,
 }: PatientJumpTestsTabProps) {
+  const effectiveWeightKg = weightKg ?? patient.weightKg ?? null;
   const todayIso = useMemo(() => formatIsoDate(new Date()), []);
   const [showForm, setShowForm] = useState(false);
   const [formStanceTab, setFormStanceTab] = useState<JumpProtocolStance>('bipodal');
@@ -941,10 +948,10 @@ export function PatientJumpTestsTab({
                   : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
               }`}
             >
-              Saltos Bipodales (8)
+              Saltos Bipodales ({BIPODAL_TOTAL_COUNT})
               {filledCounts.bipodal > 0 && (
                 <span className="ml-2 px-1.5 py-0.5 rounded bg-white/20 font-mono tabular-nums text-[10px]">
-                  {filledCounts.bipodal}/8
+                  {filledCounts.bipodal}/{BIPODAL_TOTAL_COUNT}
                 </span>
               )}
             </button>
@@ -959,10 +966,10 @@ export function PatientJumpTestsTab({
                   : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
               }`}
             >
-              Saltos Unipodales · Izq / Der (8)
+              Saltos Unipodales · Izq / Der ({UNIPODAL_TOTAL_COUNT})
               {filledCounts.unipodal > 0 && (
                 <span className="ml-2 px-1.5 py-0.5 rounded bg-white/20 font-mono tabular-nums text-[10px]">
-                  {filledCounts.unipodal}/8
+                  {filledCounts.unipodal}/{UNIPODAL_TOTAL_COUNT}
                 </span>
               )}
             </button>
@@ -1184,6 +1191,13 @@ export function PatientJumpTestsTab({
               })}
             </div>
           )}
+
+          {/* Full 4-section Biomechanics Summary (Direct, Force/Power, Neuromuscular Indices & Reactive) */}
+          <JumpBiomechanicsPanel
+            record={latest}
+            weightKg={effectiveWeightKg}
+            audience="kinesiologist"
+          />
         </div>
       )}
 
@@ -1292,6 +1306,7 @@ export function PatientJumpTestsTab({
           protocolId={activeDetailModal.protocolId}
           records={records}
           initialRecordId={activeDetailModal.recordId}
+          weightKg={effectiveWeightKg}
           canUploadToCloud={true}
           onClose={() => setActiveDetailModal(null)}
         />

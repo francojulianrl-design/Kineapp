@@ -37,6 +37,7 @@ import { BrandLogo } from '../BrandLogo';
 import { PatientEvaluationTab } from './PatientEvaluationTab';
 import { PatientExercisesTab } from './PatientExercisesTab';
 import { PatientJumpTestsTab } from './PatientJumpTestsTab';
+import { JumpBiomechanicsPanel } from '../shared/JumpBiomechanicsPanel';
 import { PatientSessionsTab } from './PatientSessionsTab';
 import { InteractiveBodySilhouetteCard } from '../patient/BodySilhouetteCard';
 import type {
@@ -75,6 +76,7 @@ import {
   getEffectiveRpeForDate,
   getLatestDailyCheckIn,
   inferPatientSex,
+  resolveEffectivePatientWeightKg,
   resolveLatestSessionInternalLoad,
   resolvePatientTreatmentZones,
   resolveSyncedPatientDiagnoses,
@@ -98,6 +100,7 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
     getExercises,
     getEvolutions,
     getEvaluations,
+    getBodyCompositions,
     getJumpAssessments,
     getWorkoutLogs,
     getReminders,
@@ -181,13 +184,25 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
   const exercises = getExercises(patient.id);
   const evolutions = getEvolutions(patient.id);
   const evaluations = getEvaluations(patient.id);
+  const bodyCompositions = getBodyCompositions(patient.id);
   const jumpAssessments = getJumpAssessments(patient.id);
   const workoutLogs = getWorkoutLogs(patient.id);
   const reminders = getReminders(patient.id);
   const dailyCheckIns = getDailyCheckIns(patient.id);
+  const effectiveWeightKg = useMemo(
+    () => resolveEffectivePatientWeightKg(patient, bodyCompositions, evaluations),
+    [patient, bodyCompositions, evaluations],
+  );
+  const latestJumpAssessment = useMemo(
+    () =>
+      [...jumpAssessments].sort(
+        (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt),
+      )[0] ?? null,
+    [jumpAssessments],
+  );
   const waterGoalMl = useMemo(
-    () => calculateWaterGoalMl(patient.weightKg),
-    [patient.weightKg],
+    () => calculateWaterGoalMl(effectiveWeightKg ?? patient.weightKg),
+    [effectiveWeightKg, patient.weightKg],
   );
   const waterGoalLiters = Number((waterGoalMl / 1000).toFixed(2));
   const todayCheckIn = useMemo(
@@ -1070,6 +1085,7 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
         <PatientJumpTestsTab
           patient={patient}
           records={jumpAssessments}
+          weightKg={effectiveWeightKg}
           onAddRecord={(data) => addJumpAssessment(patient.id, data)}
           onDeleteRecord={(recordId) => deleteJumpAssessment(patient.id, recordId)}
         />
@@ -1391,6 +1407,33 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
                 </div>
               )}
             </div>
+
+            {latestJumpAssessment && (
+              <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-base font-semibold text-[#18181B]">
+                      Biomecánica y potencia de salto
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Control del {formatShortDateEs(latestJumpAssessment.date)} · Variables directas, fuerza/potencia, índices neuromusculares y reactividad.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('jumps')}
+                    className="px-3 py-1.5 rounded-lg bg-teal-50 border border-teal-200 text-xs font-semibold text-[#0F766E] hover:bg-teal-100 transition-colors cursor-pointer"
+                  >
+                    Ver todos los saltos
+                  </button>
+                </div>
+                <JumpBiomechanicsPanel
+                  record={latestJumpAssessment}
+                  weightKg={effectiveWeightKg}
+                  audience="kinesiologist"
+                />
+              </div>
+            )}
 
             <div className="bg-white border border-slate-200 rounded-xl p-6">
               <h3 className="font-display text-sm font-semibold text-[#18181B] mb-4">
