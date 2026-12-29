@@ -180,7 +180,7 @@
     },
     "PrescribedExercise": {
       "title": "PrescribedExercise",
-      "description": "Home or gym exercise prescribed by the kinesiologist for a specific patient.",
+      "description": "Home or gym exercise (standalone or grouped inside a daily/date-scheduled routine) with optional video URL or cloud-synced MP4.",
       "type": "object",
       "properties": {
         "patientId": {
@@ -192,6 +192,42 @@
           "type": "string",
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "routineId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "routineTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "routineOrder": {
+          "type": "number"
+        },
+        "scheduleMode": {
+          "type": "string",
+          "enum": ["dates", "daily"]
+        },
+        "dailyStartDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "routineVideoUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^https://.*$"
+        },
+        "routineVideoId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "routineVideoName": {
+          "type": "string",
+          "maxLength": 140
         },
         "title": {
           "type": "string",
@@ -229,16 +265,34 @@
         },
         "tips": {
           "type": "string",
-          "minLength": 4,
+          "minLength": 0,
           "maxLength": 600
         },
         "caution": {
           "type": "string",
           "maxLength": 300
         },
+        "videoUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^https://.*$"
+        },
+        "videoId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "videoName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "videos": {
+          "type": "array",
+          "description": "Lista ordenada de hasta 10 videos adjuntos por ejercicio (enlaces HTTPS externos y/o archivos MP4 sincronizados en la nube con etiqueta opcional)."
+        },
         "scheduledDates": {
           "type": "array",
-          "description": "Fechas ISO (AAAA-MM-DD) agendadas para ejecutar el ejercicio en casa o gimnasio (excluye días con sesión kinésica)."
+          "description": "Fechas ISO (AAAA-MM-DD) agendadas para ejecutar el ejercicio en casa o gimnasio."
         },
         "active": {
           "type": "boolean"

@@ -475,6 +475,13 @@ export function PatientTodayView({ patient }: PatientTodayViewProps) {
                         </span>{' '}
                         ({selectedDay.kineAppointment.modality} ·{' '}
                         {selectedDay.kineAppointment.status})
+                        {selectedDay.scheduledExerciseTitles.length > 0
+                          ? ` · + ${selectedDay.scheduledExerciseTitles.length} ${
+                              selectedDay.scheduledExerciseTitles.length === 1
+                                ? 'ejercicio de rutina'
+                                : 'ejercicios de rutina'
+                            }`
+                          : ''}
                       </span>
                     ) : selectedDay.dayKind !== 'libre' ? (
                       <span>

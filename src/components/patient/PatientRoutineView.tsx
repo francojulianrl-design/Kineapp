@@ -8,11 +8,14 @@ import {
   Clock,
   Dumbbell,
   Home,
+  Repeat,
   Stethoscope,
+  Video,
   X,
 } from 'lucide-react';
 import { useClinicalStore } from '../../context/ClinicalStoreContext';
 import { BrandLogo } from '../BrandLogo';
+import { ExerciseVideoList, ExerciseVideoPlayer } from '../shared/ExerciseVideoPlayer';
 import { DailyReadinessPanel } from './DailyReadinessPanel';
 import type { Patient, PrescribedExercise, WorkoutLocation } from '../../types/clinical';
 import { useTodayIso } from '../../utils/useTodayIso';
@@ -25,6 +28,8 @@ import {
   formatMonthYearEs,
   formatShortDateEs,
   getBlockedSessionDatesForPatient,
+  getExerciseVideos,
+  groupExercisesIntoRoutines,
   validateWorkoutLogInput,
 } from '../../utils/clinicalMath';
 
@@ -66,18 +71,27 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
   const exercises = getExercises(patient.id).filter((e) => e.active);
   const logs = getWorkoutLogs(patient.id);
 
-  const blockedSessionsByDate = useMemo(
+  const kineSessionsByDate = useMemo(
     () => getBlockedSessionDatesForPatient(appointments, patient.id),
     [appointments, patient.id],
   );
-  const blockedDatesSet = useMemo(
-    () => new Set(blockedSessionsByDate.keys()),
-    [blockedSessionsByDate],
+
+  const calendarCells = useMemo(
+    () => buildMonthlyCalendarGrid(viewYear, viewMonth),
+    [viewYear, viewMonth],
   );
 
+  const visibleCalendarDates = useMemo(() => {
+    const dates = calendarCells.map((c) => c.iso);
+    if (selectedDateIso && !dates.includes(selectedDateIso)) {
+      dates.push(selectedDateIso);
+    }
+    return dates;
+  }, [calendarCells, selectedDateIso]);
+
   const exercisesByDate = useMemo(
-    () => buildExercisesByDateMap(exercises, blockedDatesSet),
-    [exercises, blockedDatesSet],
+    () => buildExercisesByDateMap(exercises, undefined, visibleCalendarDates),
+    [exercises, visibleCalendarDates],
   );
 
   const logsByDate = useMemo(() => {
@@ -89,11 +103,6 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
     }
     return map;
   }, [logs]);
-
-  const calendarCells = useMemo(
-    () => buildMonthlyCalendarGrid(viewYear, viewMonth),
-    [viewYear, viewMonth],
-  );
 
   const monthTrainingDaysCount = useMemo(() => {
     let count = 0;
@@ -130,8 +139,16 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
     setSelectedDateIso(todayIso);
   };
 
-  const selectedKineAppts = blockedSessionsByDate.get(selectedDateIso) ?? [];
+  const selectedKineAppts = kineSessionsByDate.get(selectedDateIso) ?? [];
   const selectedDayExercises = exercisesByDate.get(selectedDateIso) ?? [];
+  const selectedDayRoutines = useMemo(
+    () => groupExercisesIntoRoutines(selectedDayExercises),
+    [selectedDayExercises],
+  );
+  const selectedDayHasVideo = useMemo(
+    () => selectedDayRoutines.some((g) => g.hasAnyVideo),
+    [selectedDayRoutines],
+  );
   const selectedDayLogs = logsByDate.get(selectedDateIso) ?? [];
   const selectedDayCompletedIds = useMemo(
     () => new Set(selectedDayLogs.map((l) => l.exerciseId)),
@@ -346,7 +363,7 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
         {/* Monthly Grid Cells */}
         <div className="grid grid-cols-7 divide-x divide-y divide-slate-100">
           {calendarCells.map((cell) => {
-            const kineAppts = blockedSessionsByDate.get(cell.iso) ?? [];
+            const kineAppts = kineSessionsByDate.get(cell.iso) ?? [];
             const isKineDay = kineAppts.length > 0;
             const dayExs = exercisesByDate.get(cell.iso) ?? [];
             const dayLogs = logsByDate.get(cell.iso) ?? [];
@@ -360,7 +377,9 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
             );
 
             const mobileKindLabel = isKineDay
-              ? 'Kine'
+              ? dayExs.length > 0
+                ? 'Kine+Ej'
+                : 'Kine'
               : hasCasa && hasGym
                 ? 'C/G'
                 : hasGym
@@ -376,11 +395,13 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
                 data-date={cell.iso}
                 aria-pressed={isSelected}
                 aria-label={`${formatFullDateEs(cell.iso)}, ${
-                  isKineDay
-                    ? `sesión de kinesiología a las ${kineAppts[0].time}`
-                    : dayExs.length === 0
-                      ? 'sin nada agendado'
-                      : `${dayExs.length} ${dayExs.length === 1 ? 'ejercicio agendado' : 'ejercicios agendados'}`
+                  isKineDay && dayExs.length > 0
+                    ? `sesión de kinesiología a las ${kineAppts[0].time} y ${dayExs.length} ejercicios agendados`
+                    : isKineDay
+                      ? `sesión de kinesiología a las ${kineAppts[0].time}`
+                      : dayExs.length === 0
+                        ? 'sin nada agendado'
+                        : `${dayExs.length} ${dayExs.length === 1 ? 'ejercicio agendado' : 'ejercicios agendados'}`
                 }`}
                 onClick={() => setSelectedDateIso(cell.iso)}
                 className={`min-h-[60px] sm:min-h-[92px] p-1.5 sm:p-2.5 text-left flex flex-col justify-between transition-colors relative focus:outline-none focus:ring-2 focus:ring-inset focus:ring-[#0F766E]/45 cursor-pointer ${
@@ -420,7 +441,7 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
                     >
                       <Check className="w-2.5 h-2.5" />
                     </span>
-                  ) : !isKineDay && dayExs.length > 0 ? (
+                  ) : dayExs.length > 0 ? (
                     <span className="hidden sm:inline text-[10px] font-semibold text-[#0F766E] tabular-nums">
                       {dayExs.length} ej.
                     </span>
@@ -444,31 +465,40 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
                   )}
                 </div>
 
-                {/* Desktop / Tablet exercise chips (sm+) */}
+                {/* Desktop / Tablet exercise/routine chips (sm+) */}
                 <div className="hidden sm:block mt-1.5 space-y-1 w-full">
-                  {isKineDay ? (
-                    <div className="px-1.5 py-1 rounded-md bg-amber-100/80 border border-amber-200/90 text-[10px] font-medium text-[#92400E] leading-tight">
-                      <p className="truncate font-semibold">Sesión kine</p>
-                      <p className="tabular-nums opacity-90">{kineAppts[0].time}</p>
+                  {isKineDay && (
+                    <div className="px-1.5 py-0.5 rounded-md bg-amber-100/80 border border-amber-200/90 text-[10px] font-medium text-[#92400E] leading-tight truncate">
+                      <span className="font-semibold">Kine</span>{' '}
+                      <span className="tabular-nums opacity-90">{kineAppts[0].time}</span>
                     </div>
-                  ) : (
-                    <>
-                      {dayExs.slice(0, 2).map((ex) => (
-                        <div
-                          key={ex.id}
-                          className={`px-1.5 py-0.5 rounded-md border text-[10px] font-medium truncate ${locationChipClasses(ex.location)}`}
-                          title={`${ex.title} (${ex.location})`}
-                        >
-                          {ex.title}
-                        </div>
-                      ))}
-                      {dayExs.length > 2 && (
-                        <p className="text-[10px] font-medium text-slate-500 pl-1 tabular-nums">
-                          +{dayExs.length - 2} más
-                        </p>
-                      )}
-                    </>
                   )}
+                  {dayExs.length > 0 &&
+                    (() => {
+                      const dayGroups = groupExercisesIntoRoutines(dayExs);
+                      const maxVisible = isKineDay ? 1 : 2;
+                      return (
+                        <>
+                          {dayGroups.slice(0, maxVisible).map((grp) => (
+                            <div
+                              key={grp.key}
+                              className={`px-1.5 py-0.5 rounded-md border text-[10px] font-medium truncate flex items-center gap-1 ${locationChipClasses(grp.location)}`}
+                              title={`${grp.routineTitle} (${grp.location})`}
+                            >
+                              {grp.scheduleMode === 'daily' && (
+                                <Repeat className="w-2.5 h-2.5 shrink-0 opacity-80" />
+                              )}
+                              <span className="truncate">{grp.routineTitle}</span>
+                            </div>
+                          ))}
+                          {dayGroups.length > maxVisible && (
+                            <p className="text-[10px] font-medium text-slate-500 pl-1 tabular-nums">
+                              +{dayGroups.length - maxVisible} más
+                            </p>
+                          )}
+                        </>
+                      );
+                    })()}
                 </div>
               </button>
             );
@@ -516,7 +546,7 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
                 </span>
               )}
             </div>
-            {selectedDayExercises.length > 0 && selectedKineAppts.length === 0 && (
+            {selectedDayExercises.length > 0 && (
               <span className="text-xs font-medium text-[#0F766E] tabular-nums">
                 {selectedDayExercises.length}{' '}
                 {selectedDayExercises.length === 1
@@ -526,7 +556,7 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
             )}
           </div>
 
-          {selectedKineAppts.length > 0 ? (
+          {selectedKineAppts.length > 0 && (
             <div className="rounded-xl bg-amber-50/80 border border-amber-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-3">
                 <div className="w-9 h-9 rounded-lg bg-amber-100 text-[#B45309] flex items-center justify-center shrink-0">
@@ -534,7 +564,7 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
                 </div>
                 <div>
                   <p className="text-xs font-semibold text-[#92400E]">
-                    Día de sesión de kinesiología
+                    Sesión de kinesiología agendada
                   </p>
                   {selectedKineAppts.map((appt) => (
                     <p key={appt.id} className="text-sm font-bold text-[#18181B] mt-0.5">
@@ -543,19 +573,25 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
                       {appt.status})
                     </p>
                   ))}
-                  <p className="text-xs text-[#92400E]/90 mt-1">
-                    En jornadas con sesión kinésica no se agendan ejercicios extra de casa o gimnasio.
-                  </p>
+                  {selectedDayExercises.length > 0 && (
+                    <p className="text-xs text-[#92400E]/90 mt-1">
+                      También tienes tareas o ejercicios diarios indicados por tu kinesiólogo para realizar hoy.
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
-          ) : selectedDayExercises.length === 0 && extraSelectedDayLogs.length === 0 ? (
-            <div className="rounded-xl bg-white border border-slate-200/90 px-4 py-5 text-center">
-              <p className="text-sm font-semibold text-[#18181B]">Sin nada agendado</p>
-              <p className="text-xs text-slate-500 mt-1">
-                No tienes ejercicios programados para casa o gimnasio este día.
-              </p>
-            </div>
+          )}
+
+          {selectedDayExercises.length === 0 && extraSelectedDayLogs.length === 0 ? (
+            selectedKineAppts.length === 0 ? (
+              <div className="rounded-xl bg-white border border-slate-200/90 px-4 py-5 text-center">
+                <p className="text-sm font-semibold text-[#18181B]">Sin nada agendado</p>
+                <p className="text-xs text-slate-500 mt-1">
+                  No tienes ejercicios programados para casa o gimnasio este día.
+                </p>
+              </div>
+            ) : null
           ) : (
             <div className="space-y-3">
               {selectedDayExercises.length > 0 && (
@@ -575,6 +611,15 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
                         {completedScheduledCount} de {selectedDayExercises.length}{' '}
                         {selectedDayExercises.length === 1 ? 'completado' : 'completados'}
                       </span>
+                      {selectedDayHasVideo && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 font-semibold text-[#0F766E]">
+                            <Video className="w-3 h-3" />
+                            Con video
+                          </span>
+                        </>
+                      )}
                       {allDayCompleted && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -588,7 +633,11 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
 
                     <div>
                       <p className="font-display text-sm sm:text-base font-bold text-[#18181B]">
-                        {isSelectedToday ? 'Entrenamiento de hoy' : 'Entrenamiento del día'}
+                        {selectedDayRoutines.length === 1 && selectedDayRoutines[0].routineId
+                          ? selectedDayRoutines[0].routineTitle
+                          : isSelectedToday
+                            ? 'Entrenamiento de hoy'
+                            : 'Entrenamiento del día'}
                       </p>
                       <p className="text-xs text-slate-500 line-clamp-1 mt-0.5">
                         {selectedDayExercises.map((ex) => ex.title).join(' · ')}
@@ -746,124 +795,185 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
               </div>
             </div>
 
-            {/* Scrollable Exercises List inside Modal */}
-            <div className="p-5 sm:p-6 overflow-y-auto space-y-4 flex-1 bg-slate-50/40">
-              {selectedDayExercises.map((ex, idx) => {
-                const isDoneOnDay = selectedDayCompletedIds.has(ex.id);
-                const dayLog = selectedDayLogs.find((l) => l.exerciseId === ex.id);
-                const isCheckingThis = checkingExercise?.id === ex.id;
+            {/* Scrollable Routines & Exercises List inside Modal */}
+            <div className="p-5 sm:p-6 overflow-y-auto space-y-5 flex-1 bg-slate-50/40">
+              {selectedDayRoutines.map((group) => {
+                const showRoutineHeader =
+                  Boolean(group.routineId) ||
+                  Boolean(group.routineVideoUrl || group.routineVideoId) ||
+                  selectedDayRoutines.length > 1;
 
                 return (
-                  <article
-                    key={ex.id}
-                    data-testid={`modal-exercise-item-${ex.id}`}
-                    className={`rounded-2xl bg-white border p-4 sm:p-5 space-y-3.5 transition-colors ${
-                      isDoneOnDay
-                        ? 'border-emerald-300 bg-emerald-50/15'
-                        : isCheckingThis
-                          ? 'border-[#0F766E]'
-                          : 'border-slate-200'
-                    }`}
-                  >
-                    {/* Exercise Header + Complete Trigger */}
-                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
-                          <span className="font-mono tabular-nums font-bold text-[#0F766E]">
-                            {String(idx + 1).padStart(2, '0')}.
-                          </span>
-                          <span className="inline-flex items-center gap-1 font-semibold text-[#18181B]">
-                            {ex.location === 'Casa' ? (
-                              <Home className="w-3 h-3 text-[#0F766E]" />
-                            ) : (
-                              <Dumbbell className="w-3 h-3 text-[#0F766E]" />
-                            )}
-                            {ex.location}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span>{ex.category}</span>
-                          {ex.frequency && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>{ex.frequency}</span>
-                            </>
-                          )}
+                  <div key={group.key} className="space-y-3">
+                    {showRoutineHeader && (
+                      <div className="rounded-2xl border border-teal-200/80 bg-white p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold ${locationChipClasses(group.location)}`}
+                              >
+                                {group.location === 'Casa' ? (
+                                  <Home className="w-3 h-3" />
+                                ) : (
+                                  <Dumbbell className="w-3 h-3" />
+                                )}
+                                {group.location}
+                              </span>
+                              {group.scheduleMode === 'daily' && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-[#15803D]">
+                                  <Repeat className="w-3 h-3" />
+                                  Rutina diaria
+                                </span>
+                              )}
+                              <span className="text-xs text-slate-500 tabular-nums">
+                                {group.exercises.length}{' '}
+                                {group.exercises.length === 1 ? 'ejercicio' : 'ejercicios'}
+                              </span>
+                            </div>
+                            <h3 className="font-display text-base font-bold text-[#18181B]">
+                              {group.routineTitle}
+                            </h3>
+                          </div>
                         </div>
 
-                        <h3 className="font-display text-base font-bold text-[#18181B] leading-snug">
-                          {ex.title}
-                        </h3>
-                      </div>
-
-                      <button
-                        type="button"
-                        data-testid={`modal-complete-btn-${ex.id}`}
-                        onClick={() => openCheckIn(ex, selectedDateIso)}
-                        className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 min-h-[42px] rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          isCheckingThis
-                            ? 'bg-slate-100 border border-slate-300 text-slate-700 hover:bg-slate-200/70'
-                            : isDoneOnDay
-                              ? 'bg-white border border-emerald-600 text-[#15803D] hover:bg-emerald-50'
-                              : 'bg-[#0F766E] text-white hover:bg-[#115E59]'
-                        }`}
-                      >
-                        {!isCheckingThis && (
-                          <BrandLogo
-                            variant={isDoneOnDay ? 'light' : 'dark'}
-                            size="btn"
-                            showWordmark={false}
+                        {(group.routineVideoUrl || group.routineVideoId) && (
+                          <ExerciseVideoPlayer
+                            patientId={patient.id}
+                            videoUrl={group.routineVideoUrl}
+                            videoId={group.routineVideoId}
+                            videoName={group.routineVideoName}
+                            label="Ver video general de la rutina"
                           />
                         )}
-                        {isCheckingThis
-                          ? 'Cancelar registro'
-                          : isDoneOnDay
-                            ? 'Completado · Otra serie'
-                            : 'Completar'}
-                      </button>
-                    </div>
-
-                    {/* Structured Dosage Strip */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 rounded-xl bg-slate-50 border border-slate-200/80 overflow-hidden">
-                      <div className="px-3 py-2">
-                        <p className="text-[10.5px] font-medium text-slate-500">Series</p>
-                        <p className="font-mono tabular-nums text-xs sm:text-sm font-bold text-[#18181B] mt-0.5">
-                          {ex.sets}
-                        </p>
-                      </div>
-                      <div className="px-3 py-2">
-                        <p className="text-[10.5px] font-medium text-slate-500">Repeticiones</p>
-                        <p className="font-mono tabular-nums text-xs sm:text-sm font-bold text-[#18181B] mt-0.5">
-                          {ex.reps}
-                        </p>
-                      </div>
-                      <div className="px-3 py-2">
-                        <p className="text-[10.5px] font-medium text-slate-500">Descanso</p>
-                        <p className="font-mono tabular-nums text-xs sm:text-sm font-bold text-[#18181B] mt-0.5">
-                          {ex.restSeconds > 0 ? `${ex.restSeconds} s` : 'Libre'}
-                        </p>
-                      </div>
-                      <div className="px-3 py-2">
-                        <p className="text-[10.5px] font-medium text-slate-500">Carga</p>
-                        <p
-                          className="text-xs sm:text-sm font-semibold text-[#18181B] mt-0.5 truncate"
-                          title={ex.load || 'Peso corporal'}
-                        >
-                          {ex.load || 'Peso corporal'}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Full Technical Instructions */}
-                    {ex.tips && (
-                      <div className="space-y-1">
-                        <p className="text-[11px] font-semibold text-slate-500">
-                          Indicaciones técnicas
-                        </p>
-                        <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line">
-                          {ex.tips}
-                        </p>
                       </div>
                     )}
+
+                    {group.exercises.map((ex, idx) => {
+                      const isDoneOnDay = selectedDayCompletedIds.has(ex.id);
+                      const dayLog = selectedDayLogs.find((l) => l.exerciseId === ex.id);
+                      const isCheckingThis = checkingExercise?.id === ex.id;
+
+                      return (
+                        <article
+                          key={ex.id}
+                          data-testid={`modal-exercise-item-${ex.id}`}
+                          className={`rounded-2xl bg-white border p-4 sm:p-5 space-y-3.5 transition-colors ${
+                            isDoneOnDay
+                              ? 'border-emerald-300 bg-emerald-50/15'
+                              : isCheckingThis
+                                ? 'border-[#0F766E]'
+                                : 'border-slate-200'
+                          }`}
+                        >
+                          {/* Exercise Header + Complete Trigger */}
+                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+                                <span className="font-mono tabular-nums font-bold text-[#0F766E]">
+                                  {String(idx + 1).padStart(2, '0')}.
+                                </span>
+                                <span className="inline-flex items-center gap-1 font-semibold text-[#18181B]">
+                                  {ex.location === 'Casa' ? (
+                                    <Home className="w-3 h-3 text-[#0F766E]" />
+                                  ) : (
+                                    <Dumbbell className="w-3 h-3 text-[#0F766E]" />
+                                  )}
+                                  {ex.location}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span>{ex.category}</span>
+                                {ex.frequency && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{ex.frequency}</span>
+                                  </>
+                                )}
+                              </div>
+
+                              <h3 className="font-display text-base font-bold text-[#18181B] leading-snug">
+                                {ex.title}
+                              </h3>
+                            </div>
+
+                            <button
+                              type="button"
+                              data-testid={`modal-complete-btn-${ex.id}`}
+                              onClick={() => openCheckIn(ex, selectedDateIso)}
+                              className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 min-h-[42px] rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                isCheckingThis
+                                  ? 'bg-slate-100 border border-slate-300 text-slate-700 hover:bg-slate-200/70'
+                                  : isDoneOnDay
+                                    ? 'bg-white border border-emerald-600 text-[#15803D] hover:bg-emerald-50'
+                                    : 'bg-[#0F766E] text-white hover:bg-[#115E59]'
+                              }`}
+                            >
+                              {!isCheckingThis && (
+                                <BrandLogo
+                                  variant={isDoneOnDay ? 'light' : 'dark'}
+                                  size="btn"
+                                  showWordmark={false}
+                                />
+                              )}
+                              {isCheckingThis
+                                ? 'Cancelar registro'
+                                : isDoneOnDay
+                                  ? 'Completado · Otra serie'
+                                  : 'Completar'}
+                            </button>
+                          </div>
+
+                          {/* Structured Dosage Strip */}
+                          <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 rounded-xl bg-slate-50 border border-slate-200/80 overflow-hidden">
+                            <div className="px-3 py-2">
+                              <p className="text-[10.5px] font-medium text-slate-500">Series</p>
+                              <p className="font-mono tabular-nums text-xs sm:text-sm font-bold text-[#18181B] mt-0.5">
+                                {ex.sets}
+                              </p>
+                            </div>
+                            <div className="px-3 py-2">
+                              <p className="text-[10.5px] font-medium text-slate-500">Repeticiones</p>
+                              <p className="font-mono tabular-nums text-xs sm:text-sm font-bold text-[#18181B] mt-0.5">
+                                {ex.reps}
+                              </p>
+                            </div>
+                            <div className="px-3 py-2">
+                              <p className="text-[10.5px] font-medium text-slate-500">Descanso</p>
+                              <p className="font-mono tabular-nums text-xs sm:text-sm font-bold text-[#18181B] mt-0.5">
+                                {ex.restSeconds > 0 ? `${ex.restSeconds} s` : 'Libre'}
+                              </p>
+                            </div>
+                            <div className="px-3 py-2">
+                              <p className="text-[10.5px] font-medium text-slate-500">Carga</p>
+                              <p
+                                className="text-xs sm:text-sm font-semibold text-[#18181B] mt-0.5 truncate"
+                                title={ex.load || 'Peso corporal'}
+                              >
+                                {ex.load || 'Peso corporal'}
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Per-exercise Demonstrative Video(s) */}
+                          {getExerciseVideos(ex).length > 0 && (
+                            <ExerciseVideoList
+                              patientId={patient.id}
+                              videos={getExerciseVideos(ex)}
+                              singleLabel="Ver video demostrativo"
+                            />
+                          )}
+
+                          {/* Full Technical Instructions */}
+                          {ex.tips && (
+                            <div className="space-y-1">
+                              <p className="text-[11px] font-semibold text-slate-500">
+                                Indicaciones técnicas
+                              </p>
+                              <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                                {ex.tips}
+                              </p>
+                            </div>
+                          )}
 
                     {/* Precaution Note */}
                     {ex.caution && (
@@ -1038,6 +1148,9 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
                       </form>
                     )}
                   </article>
+                      );
+                    })}
+                  </div>
                 );
               })}
             </div>

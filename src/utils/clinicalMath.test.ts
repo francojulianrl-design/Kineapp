@@ -35,16 +35,21 @@ import {
   generateAccessCode,
   getBlockedSessionDatesForPatient,
   getClinicalAlerts,
+  getExerciseVideos,
   getNextPatientAppointment,
   getUpcomingPatientAppointments,
+  groupExercisesIntoRoutines,
   inferPatientSex,
+  isExerciseScheduledOnDate,
   isKinesiologistEmail,
+  isValidHttpsVideoUrl,
   normalizeEmailAddress,
   resolveEffectivePatientWeightKg,
   resolvePatientTreatmentZones,
   resolveRoleForAuthenticatedEmail,
   resolveSyncedPatientDiagnoses,
   sanitizeAffectedAreas,
+  sanitizeExerciseVideos,
   sanitizeScheduledDates,
   toggleExerciseScheduledDate,
   toggleTreatmentZone,
@@ -1034,10 +1039,10 @@ test('buildPatientWeeklyPlan differentiates kine sessions vs Casa, Gym, Casa·Gy
   assert.equal(week[2].scheduledGymCount, 1);
   // Thu = Libre
   assert.equal(week[3].dayKind, 'libre');
-  // Fri (Today) = Kine (overrides exercise scheduled on Fri)
+  // Fri (Today) = Kine + still preserves scheduled home exercises on that day
   assert.equal(week[4].isToday, true);
   assert.equal(week[4].dayKind, 'kine');
-  assert.equal(week[4].scheduledHomeCount, 0);
+  assert.equal(week[4].scheduledHomeCount, 1);
   // Sat = Gym
   assert.equal(week[5].dayKind, 'gym');
   // Sun = Libre
@@ -1508,3 +1513,192 @@ test('jump biomechanics computes direct velocity, force/power, neuromuscular ind
   assert.ok(profile.reactive !== null && profile.reactive.rsiHeightContact !== null);
 });
 
+test('routines support daily schedules, blocked kine day exclusion, grouping by routineOrder, and HTTPS video validation', () => {
+  // Video URL validator allows https:// and rejects http://, javascript:, or invalid URLs
+  assert.equal(isValidHttpsVideoUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), true);
+  assert.equal(isValidHttpsVideoUrl('https://drive.google.com/file/d/1234567890abcdef/view'), true);
+  assert.equal(isValidHttpsVideoUrl('http://example.com/video.mp4'), false);
+  assert.equal(isValidHttpsVideoUrl('javascript:alert(1)'), false);
+  assert.equal(isValidHttpsVideoUrl('not-a-url'), false);
+
+  // Exercise input validator allows empty tips and validates optional videoUrl & routineVideoUrl
+  assert.equal(
+    validateExerciseInput({
+      title: 'Puente de glúteo',
+      category: 'Cadera',
+      sets: 3,
+      reps: '12 reps',
+      restSeconds: 60,
+      frequency: 'Diario',
+      tips: '',
+      videoUrl: 'https://youtu.be/dQw4w9WgXcQ',
+      routineTitle: 'Rutina Casa Mañana',
+      routineVideoUrl: 'https://drive.google.com/file/d/1234567890abcdef/view',
+    }),
+    null,
+  );
+  assert.ok(
+    validateExerciseInput({
+      title: 'Puente de glúteo',
+      category: 'Cadera',
+      sets: 3,
+      reps: '12 reps',
+      restSeconds: 60,
+      frequency: 'Diario',
+      tips: '',
+      videoUrl: 'http://insecure.example.com/vid.mp4',
+    }),
+  );
+
+  // Daily routine starts on 2026-12-16 and skips blocked kine date 2026-12-18
+  const dailyEx1: PrescribedExercise = {
+    ...sampleExercises[0],
+    id: 'ex-daily-2',
+    title: 'Movilidad torácica',
+    routineId: 'rut-casa-1',
+    routineTitle: 'Rutina Casa Diaria',
+    routineOrder: 1,
+    scheduleMode: 'daily',
+    dailyStartDate: '2026-12-16',
+    routineVideoUrl: 'https://youtu.be/dQw4w9WgXcQ',
+    videoId: 'vid-abc-123',
+    videoName: 'movilidad.mp4',
+    scheduledDates: [],
+    active: true,
+  };
+  const dailyEx0: PrescribedExercise = {
+    ...sampleExercises[0],
+    id: 'ex-daily-1',
+    title: 'Activación de core',
+    routineId: 'rut-casa-1',
+    routineTitle: 'Rutina Casa Diaria',
+    routineOrder: 0,
+    scheduleMode: 'daily',
+    dailyStartDate: '2026-12-16',
+    routineVideoUrl: 'https://youtu.be/dQw4w9WgXcQ',
+    scheduledDates: [],
+    active: true,
+  };
+
+  const blocked = new Set(['2026-12-18']);
+  assert.equal(isExerciseScheduledOnDate(dailyEx0, '2026-12-15', blocked), false); // before start
+  assert.equal(isExerciseScheduledOnDate(dailyEx0, '2026-12-16', blocked), true);
+  assert.equal(isExerciseScheduledOnDate(dailyEx0, '2026-12-18', blocked), false); // kine session day
+  assert.equal(isExerciseScheduledOnDate(dailyEx0, '2026-12-19', blocked), true);
+
+  const visible = ['2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19'];
+  const map = buildExercisesByDateMap([dailyEx1, dailyEx0], blocked, visible);
+  assert.equal(map.has('2026-12-15'), false);
+  assert.equal(map.has('2026-12-18'), false);
+  assert.deepEqual(
+    (map.get('2026-12-17') ?? []).map((e) => e.id),
+    ['ex-daily-1', 'ex-daily-2'],
+  );
+
+  // groupExercisesIntoRoutines preserves routineOrder and propagates video metadata
+  const groups = groupExercisesIntoRoutines([dailyEx1, dailyEx0]);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].routineId, 'rut-casa-1');
+  assert.equal(groups[0].routineTitle, 'Rutina Casa Diaria');
+  assert.equal(groups[0].scheduleMode, 'daily');
+  assert.equal(groups[0].hasAnyVideo, true);
+  assert.deepEqual(
+    groups[0].exercises.map((e) => e.id),
+    ['ex-daily-1', 'ex-daily-2'],
+  );
+
+  // Without a blocked set (standard app behavior), daily routines run EVERY day from dailyStartDate including kine days
+  const unblockedMap = buildExercisesByDateMap([dailyEx1, dailyEx0], undefined, visible);
+  assert.equal(unblockedMap.has('2026-12-15'), false);
+  assert.deepEqual(
+    (unblockedMap.get('2026-12-18') ?? []).map((e) => e.id),
+    ['ex-daily-1', 'ex-daily-2'],
+  );
+
+  // Weekly plan reflects daily routines on all days from dailyStartDate including days with a kine session
+  const week = buildPatientWeeklyPlan('2026-12-18', [], [dailyEx0], [], 'p-1');
+  // Mon 14 & Tue 15 are before 2026-12-16 -> libre; Wed 16..Sun 20 -> casa
+  assert.equal(week[0].dayKind, 'libre');
+  assert.equal(week[1].dayKind, 'libre');
+  assert.equal(week[2].dayKind, 'casa');
+  assert.equal(week[6].dayKind, 'casa');
+});
+
+test('multi-video exercises sanitize, fall back to legacy single video, validate limits, and propagate hasAnyVideo', () => {
+  // Legacy single-video fallback
+  const legacyList = getExerciseVideos({
+    videoUrl: 'https://youtu.be/dQw4w9WgXcQ',
+  });
+  assert.equal(legacyList.length, 1);
+  assert.equal(legacyList[0].videoUrl, 'https://youtu.be/dQw4w9WgXcQ');
+
+  // Multi-video array takes precedence and preserves order + optional labels (mixing URL and cloud MP4)
+  const multi = getExerciseVideos({
+    videoUrl: 'https://youtu.be/legacy',
+    videos: [
+      { id: 'v1', label: 'Vista frontal', videoUrl: 'https://youtu.be/front123' },
+      { id: 'v2', label: 'Vista lateral', videoId: 'jvid-1234', videoName: 'lateral.mp4' },
+    ],
+  });
+  assert.equal(multi.length, 2);
+  assert.equal(multi[0].label, 'Vista frontal');
+  assert.equal(multi[0].videoUrl, 'https://youtu.be/front123');
+  assert.equal(multi[1].label, 'Vista lateral');
+  assert.equal(multi[1].videoId, 'jvid-1234');
+
+  // Sanitizer strips invalid URLs, empty entries, and caps at 10
+  const twelve = Array.from({ length: 12 }, (_, idx) => ({
+    id: `v-${idx + 1}`,
+    videoUrl: `https://example.com/v${idx + 1}.mp4`,
+  }));
+  assert.equal(sanitizeExerciseVideos(twelve).length, 10);
+  assert.equal(
+    sanitizeExerciseVideos([{ id: 'bad', videoUrl: 'http://insecure.com/a.mp4' }]).length,
+    0,
+  );
+
+  // Validator accepts valid multi-video list and rejects >10, invalid URL, or >80-char label
+  const baseInput = {
+    title: 'Sentadilla búlgara',
+    category: 'Rodilla',
+    sets: 3,
+    reps: '10 reps',
+    restSeconds: 60,
+    frequency: 'Diario',
+    tips: '',
+  };
+  assert.equal(
+    validateExerciseInput({
+      ...baseInput,
+      videos: [
+        { label: 'Vista frontal', videoUrl: 'https://youtu.be/front123' },
+        { label: 'Vista lateral', videoId: 'jvid-555', videoName: 'lateral.mp4' },
+      ],
+    }),
+    null,
+  );
+  assert.ok(validateExerciseInput({ ...baseInput, videos: twelve }));
+  assert.ok(
+    validateExerciseInput({
+      ...baseInput,
+      videos: [{ label: 'X'.repeat(81), videoUrl: 'https://youtu.be/front123' }],
+    }),
+  );
+  assert.ok(
+    validateExerciseInput({
+      ...baseInput,
+      videos: [{ label: 'Vista 1', videoUrl: 'http://insecure.test/a.mp4' }],
+    }),
+  );
+
+  // groupExercisesIntoRoutines detects hasAnyVideo when only videos[] is populated
+  const exWithVideosOnly: PrescribedExercise = {
+    ...sampleExercises[0],
+    id: 'ex-multi-v',
+    videoUrl: undefined,
+    videoId: undefined,
+    videos: [{ id: 'v1', label: 'Ángulo 1', videoUrl: 'https://youtu.be/abc123' }],
+  };
+  const groups = groupExercisesIntoRoutines([exWithVideosOnly]);
+  assert.equal(groups[0].hasAnyVideo, true);
+});

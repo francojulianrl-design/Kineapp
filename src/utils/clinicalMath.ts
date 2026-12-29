@@ -11,6 +11,7 @@ import type {
   DailyReminder,
   EvaluationAnamnesis,
   EvaluationBodyComposition,
+  ExerciseVideoAttachment,
   HealthInsurance,
   JumpAssessmentRecord,
   JumpProtocolArms,
@@ -626,6 +627,73 @@ export function validatePatientInput(input: {
   return null;
 }
 
+export const MAX_VIDEOS_PER_EXERCISE = 10;
+
+export function isValidHttpsVideoUrl(raw?: string | null): boolean {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeExerciseVideos(raw?: unknown): ExerciseVideoAttachment[] {
+  if (!Array.isArray(raw)) return [];
+  const result: ExerciseVideoAttachment[] = [];
+
+  for (let idx = 0; idx < raw.length && result.length < MAX_VIDEOS_PER_EXERCISE; idx += 1) {
+    const item = raw[idx];
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+
+    const rawUrl = typeof rec.videoUrl === 'string' ? rec.videoUrl.trim().slice(0, 500) : '';
+    const videoUrl = isValidHttpsVideoUrl(rawUrl) ? rawUrl : undefined;
+
+    const rawVideoId = typeof rec.videoId === 'string' ? rec.videoId.trim().slice(0, 128) : '';
+    const videoId = /^[a-zA-Z0-9_-]+$/.test(rawVideoId) ? rawVideoId : undefined;
+
+    if (!videoUrl && !videoId) continue;
+
+    const rawId = typeof rec.id === 'string' ? rec.id.trim().slice(0, 128) : '';
+    const id = /^[a-zA-Z0-9_-]+$/.test(rawId) ? rawId : `vid-${idx + 1}`;
+
+    const rawLabel = typeof rec.label === 'string' ? rec.label.trim().slice(0, 80) : '';
+    const rawName = typeof rec.videoName === 'string' ? rec.videoName.trim().slice(0, 140) : '';
+
+    const clean: ExerciseVideoAttachment = { id };
+    if (rawLabel) clean.label = rawLabel;
+    if (videoUrl) clean.videoUrl = videoUrl;
+    if (videoId) clean.videoId = videoId;
+    if (rawName) clean.videoName = rawName;
+    result.push(clean);
+  }
+
+  return result;
+}
+
+/**
+ * Returns the normalized ordered list of videos attached to an exercise,
+ * transparently supporting both the multi-video `videos[]` array and legacy
+ * single-video (`videoUrl` / `videoId`) fields.
+ */
+export function getExerciseVideos(
+  ex: Pick<PrescribedExercise, 'videos' | 'videoUrl' | 'videoId' | 'videoName'>,
+): ExerciseVideoAttachment[] {
+  const fromArray = sanitizeExerciseVideos(ex.videos);
+  if (fromArray.length > 0) return fromArray;
+  return sanitizeExerciseVideos([
+    {
+      id: 'primary-video',
+      videoUrl: ex.videoUrl,
+      videoId: ex.videoId,
+      videoName: ex.videoName,
+    },
+  ]);
+}
+
 export function validateExerciseInput(input: {
   title: string;
   category: string;
@@ -635,6 +703,15 @@ export function validateExerciseInput(input: {
   frequency: string;
   tips: string;
   caution?: string;
+  videoUrl?: string;
+  videos?: Array<{
+    label?: string;
+    videoUrl?: string;
+    videoId?: string;
+    videoName?: string;
+  }>;
+  routineTitle?: string;
+  routineVideoUrl?: string;
 }): string | null {
   const title = input.title.trim();
   if (title.length < BLUEPRINT_LIMITS.exerciseTitleMin || title.length > BLUEPRINT_LIMITS.exerciseTitleMax) {
@@ -656,11 +733,42 @@ export function validateExerciseInput(input: {
     return 'Especifica la frecuencia (ej. Diario o Lun-Mié-Vie).';
   }
   const tips = input.tips.trim();
-  if (tips.length < BLUEPRINT_LIMITS.tipsMin || tips.length > BLUEPRINT_LIMITS.tipsMax) {
-    return 'Incluye tips claros de ejecución para el paciente (4 a 600 caracteres).';
+  if (tips.length > BLUEPRINT_LIMITS.tipsMax) {
+    return 'Los tips de ejecución no pueden superar 600 caracteres.';
   }
   if ((input.caution ?? '').trim().length > BLUEPRINT_LIMITS.cautionMax) {
     return 'La señal de alerta no puede superar 300 caracteres.';
+  }
+  if ((input.routineTitle ?? '').trim().length > 120) {
+    return 'El nombre de la rutina no puede superar 120 caracteres.';
+  }
+  if ((input.videoUrl ?? '').trim().length > 0 && !isValidHttpsVideoUrl(input.videoUrl)) {
+    return 'El enlace de video del ejercicio debe comenzar con https:// (YouTube, Google Drive, Vimeo, Dropbox o MP4).';
+  }
+  if (input.videos !== undefined) {
+    if (input.videos.length > MAX_VIDEOS_PER_EXERCISE) {
+      return `Puedes agregar hasta ${MAX_VIDEOS_PER_EXERCISE} videos por ejercicio.`;
+    }
+    for (let i = 0; i < input.videos.length; i += 1) {
+      const v = input.videos[i];
+      if ((v.label ?? '').trim().length > 80) {
+        return `La etiqueta del video #${i + 1} no puede superar 80 caracteres.`;
+      }
+      const trimmedUrl = (v.videoUrl ?? '').trim();
+      const trimmedId = (v.videoId ?? '').trim();
+      if (trimmedUrl.length > 0 && !isValidHttpsVideoUrl(trimmedUrl)) {
+        return `El enlace del video #${i + 1} debe comenzar con https:// (YouTube, Google Drive, Vimeo, Dropbox o MP4).`;
+      }
+      if (!trimmedUrl && !trimmedId) {
+        return `El video #${i + 1} necesita un enlace https:// o un archivo MP4 subido.`;
+      }
+    }
+  }
+  if (
+    (input.routineVideoUrl ?? '').trim().length > 0 &&
+    !isValidHttpsVideoUrl(input.routineVideoUrl)
+  ) {
+    return 'El enlace de video de la rutina debe comenzar con https:// (YouTube, Google Drive, Vimeo, Dropbox o MP4).';
   }
   return null;
 }
@@ -1051,21 +1159,175 @@ export function describeRelativeDaysEs(targetIso: string, referenceIso: string):
   return `Hace ${Math.abs(diffDays)} días`;
 }
 
+export function isExerciseScheduledOnDate(
+  ex: PrescribedExercise,
+  isoDate: string,
+  blockedDates?: Set<string>,
+): boolean {
+  if (!ex.active) return false;
+  if (blockedDates?.has(isoDate)) return false;
+  if (ex.scheduleMode === 'daily') {
+    const startIso =
+      ex.dailyStartDate && BLUEPRINT_LIMITS.datePattern.test(ex.dailyStartDate)
+        ? ex.dailyStartDate
+        : ex.createdAt?.slice(0, 10) || '1970-01-01';
+    return isoDate >= startIso;
+  }
+  return sanitizeScheduledDates(ex.scheduledDates, blockedDates).includes(isoDate);
+}
+
+export function sortPrescribedExercisesForDisplay(
+  list: PrescribedExercise[],
+): PrescribedExercise[] {
+  return [...list].sort((a, b) => {
+    const rA = a.routineId ?? '';
+    const rB = b.routineId ?? '';
+    if (rA !== rB) {
+      if (rA && !rB) return -1;
+      if (!rA && rB) return 1;
+      return rA.localeCompare(rB);
+    }
+    const oA = typeof a.routineOrder === 'number' ? a.routineOrder : 999;
+    const oB = typeof b.routineOrder === 'number' ? b.routineOrder : 999;
+    if (oA !== oB) return oA - oB;
+    return a.createdAt.localeCompare(b.createdAt);
+  });
+}
+
 export function buildExercisesByDateMap(
   exercises: PrescribedExercise[],
   blockedDates?: Set<string>,
+  visibleDates?: string[],
 ): Map<string, PrescribedExercise[]> {
   const map = new Map<string, PrescribedExercise[]>();
-  for (const ex of exercises) {
-    if (!ex.active) continue;
-    const cleanDates = sanitizeScheduledDates(ex.scheduledDates, blockedDates);
-    for (const iso of cleanDates) {
-      const list = map.get(iso) ?? [];
+  const addForDate = (iso: string, ex: PrescribedExercise) => {
+    const list = map.get(iso) ?? [];
+    if (!list.some((item) => item.id === ex.id)) {
       list.push(ex);
       map.set(iso, list);
     }
+  };
+
+  for (const ex of exercises) {
+    if (!ex.active) continue;
+    if (ex.scheduleMode === 'daily') {
+      if (visibleDates && visibleDates.length > 0) {
+        const startIso =
+          ex.dailyStartDate && BLUEPRINT_LIMITS.datePattern.test(ex.dailyStartDate)
+            ? ex.dailyStartDate
+            : ex.createdAt?.slice(0, 10) || '1970-01-01';
+        for (const iso of visibleDates) {
+          if (blockedDates?.has(iso)) continue;
+          if (iso >= startIso) {
+            addForDate(iso, ex);
+          }
+        }
+      }
+      continue;
+    }
+
+    const cleanDates = sanitizeScheduledDates(ex.scheduledDates, blockedDates);
+    for (const iso of cleanDates) {
+      addForDate(iso, ex);
+    }
   }
+
+  for (const [iso, list] of map.entries()) {
+    map.set(iso, sortPrescribedExercisesForDisplay(list));
+  }
+
   return map;
+}
+
+export interface ExerciseRoutineGroup {
+  key: string;
+  routineId: string | null;
+  routineTitle: string;
+  location: PrescribedExercise['location'];
+  scheduleMode: 'daily' | 'dates';
+  dailyStartDate?: string;
+  scheduledDates: string[];
+  routineVideoUrl?: string;
+  routineVideoId?: string;
+  routineVideoName?: string;
+  exercises: PrescribedExercise[];
+  hasAnyVideo: boolean;
+  active: boolean;
+}
+
+/**
+ * Groups prescribed exercises by routineId (preserving routineOrder) while keeping
+ * standalone/legacy exercises cleanly represented as individual entries.
+ */
+export function groupExercisesIntoRoutines(
+  exercises: PrescribedExercise[],
+): ExerciseRoutineGroup[] {
+  const byRoutine = new Map<string, PrescribedExercise[]>();
+  const standalone: PrescribedExercise[] = [];
+
+  for (const ex of exercises) {
+    if (ex.routineId && ex.routineId.trim().length > 0) {
+      const list = byRoutine.get(ex.routineId) ?? [];
+      list.push(ex);
+      byRoutine.set(ex.routineId, list);
+    } else {
+      standalone.push(ex);
+    }
+  }
+
+  const groups: ExerciseRoutineGroup[] = [];
+
+  for (const [routineId, rawList] of byRoutine.entries()) {
+    const ordered = sortPrescribedExercisesForDisplay(rawList);
+    const first = ordered[0];
+    const allDates = Array.from(
+      new Set(ordered.flatMap((ex) => sanitizeScheduledDates(ex.scheduledDates))),
+    ).sort();
+    const isDaily = ordered.some((ex) => ex.scheduleMode === 'daily');
+    const dailyStart = ordered.find((ex) => ex.dailyStartDate)?.dailyStartDate;
+    const routineVideoUrl = ordered.find((ex) => ex.routineVideoUrl)?.routineVideoUrl;
+    const routineVideoId = ordered.find((ex) => ex.routineVideoId)?.routineVideoId;
+    const routineVideoName = ordered.find((ex) => ex.routineVideoName)?.routineVideoName;
+    const hasAnyVideo =
+      Boolean(routineVideoUrl || routineVideoId) ||
+      ordered.some((ex) => getExerciseVideos(ex).length > 0);
+
+    groups.push({
+      key: routineId,
+      routineId,
+      routineTitle: first.routineTitle?.trim() || `Rutina ${first.location}`,
+      location: first.location,
+      scheduleMode: isDaily ? 'daily' : 'dates',
+      dailyStartDate: dailyStart,
+      scheduledDates: allDates,
+      routineVideoUrl,
+      routineVideoId,
+      routineVideoName,
+      exercises: ordered,
+      hasAnyVideo,
+      active: ordered.some((ex) => ex.active),
+    });
+  }
+
+  for (const ex of standalone) {
+    groups.push({
+      key: `single-${ex.id}`,
+      routineId: null,
+      routineTitle: ex.routineTitle?.trim() || ex.title,
+      location: ex.location,
+      scheduleMode: ex.scheduleMode === 'daily' ? 'daily' : 'dates',
+      dailyStartDate: ex.dailyStartDate,
+      scheduledDates: sanitizeScheduledDates(ex.scheduledDates),
+      routineVideoUrl: ex.routineVideoUrl,
+      routineVideoId: ex.routineVideoId,
+      routineVideoName: ex.routineVideoName,
+      exercises: [ex],
+      hasAnyVideo: Boolean(ex.routineVideoUrl || ex.routineVideoId || getExerciseVideos(ex).length > 0),
+      active: ex.active,
+    });
+  }
+
+  return groups;
 }
 
 export const DEFAULT_PLAN_SESSIONS = 10;
@@ -1578,34 +1840,30 @@ export function buildPatientWeeklyPlan(
   const mondayOffset = (refUtc.getUTCDay() + 6) % 7; // 0 = Lun .. 6 = Dom
   const mondayIso = addDaysIso(referenceIso, -mondayOffset);
 
-  const blockedByDate = getBlockedSessionDatesForPatient(appointments, patientId);
-  const blockedDatesSet = new Set(blockedByDate.keys());
+  const kineSessionsByDate = getBlockedSessionDatesForPatient(appointments, patientId);
   const activeExercises = exercises.filter((ex) => ex.active);
 
   const plan: PatientWeeklyDayPlan[] = [];
 
   for (let i = 0; i < 7; i += 1) {
     const iso = addDaysIso(mondayIso, i);
-    const kineAppt = blockedByDate.get(iso)?.[0] ?? null;
+    const kineAppt = kineSessionsByDate.get(iso)?.[0] ?? null;
     const hasKineSession = kineAppt !== null;
 
     let scheduledHomeCount = 0;
     let scheduledGymCount = 0;
     const scheduledExerciseTitles: string[] = [];
 
-    if (!hasKineSession) {
-      for (const ex of activeExercises) {
-        const cleanDates = sanitizeScheduledDates(ex.scheduledDates, blockedDatesSet);
-        if (cleanDates.includes(iso)) {
-          scheduledExerciseTitles.push(ex.title);
-          if (ex.location === 'Casa') {
-            scheduledHomeCount += 1;
-          } else if (ex.location === 'Gimnasio') {
-            scheduledGymCount += 1;
-          } else {
-            scheduledHomeCount += 1;
-            scheduledGymCount += 1;
-          }
+    for (const ex of activeExercises) {
+      if (isExerciseScheduledOnDate(ex, iso)) {
+        scheduledExerciseTitles.push(ex.title);
+        if (ex.location === 'Casa') {
+          scheduledHomeCount += 1;
+        } else if (ex.location === 'Gimnasio') {
+          scheduledGymCount += 1;
+        } else {
+          scheduledHomeCount += 1;
+          scheduledGymCount += 1;
         }
       }
     }

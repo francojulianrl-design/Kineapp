@@ -131,6 +131,18 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidExerciseVideoItem(v) {
+      return v is map
+        && v.keys().hasAll(['id'])
+        && v.keys().hasOnly(['id', 'label', 'videoUrl', 'videoId', 'videoName'])
+        && isValidId(v.id)
+        && (!('label' in v) || (v.label is string && v.label.size() <= 80))
+        && (!('videoUrl' in v) || (v.videoUrl is string && v.videoUrl.size() <= 500 && v.videoUrl.matches('^https://.*$')))
+        && (!('videoId' in v) || isValidId(v.videoId))
+        && (!('videoName' in v) || (v.videoName is string && v.videoName.size() <= 140))
+        && (('videoUrl' in v) || ('videoId' in v));
+    }
+
     function isValidExercise(data, patientId) {
       return data.keys().hasAll([
           'patientId', 'kinesiologistId', 'title', 'location', 'category',
@@ -138,12 +150,22 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'patientId', 'kinesiologistId', 'title', 'location', 'category',
-          'sets', 'reps', 'restSeconds', 'load', 'frequency', 'tips', 'caution',
+          'patientId', 'kinesiologistId', 'routineId', 'routineTitle', 'routineOrder',
+          'scheduleMode', 'dailyStartDate', 'routineVideoUrl', 'routineVideoId', 'routineVideoName',
+          'title', 'location', 'category', 'sets', 'reps', 'restSeconds', 'load', 'frequency',
+          'tips', 'caution', 'videoUrl', 'videoId', 'videoName', 'videos',
           'scheduledDates', 'active', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.patientId) && data.patientId == patientId
         && isValidId(data.kinesiologistId)
+        && (!('routineId' in data) || isValidId(data.routineId))
+        && (!('routineTitle' in data) || (data.routineTitle is string && data.routineTitle.size() <= 120))
+        && (!('routineOrder' in data) || (data.routineOrder is number && data.routineOrder >= 0 && data.routineOrder <= 200))
+        && (!('scheduleMode' in data) || (data.scheduleMode is string && data.scheduleMode in ['dates', 'daily']))
+        && (!('dailyStartDate' in data) || (data.dailyStartDate is string && data.dailyStartDate.size() == 10 && data.dailyStartDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && (!('routineVideoUrl' in data) || (data.routineVideoUrl is string && data.routineVideoUrl.size() <= 500 && data.routineVideoUrl.matches('^https://.*$')))
+        && (!('routineVideoId' in data) || isValidId(data.routineVideoId))
+        && (!('routineVideoName' in data) || (data.routineVideoName is string && data.routineVideoName.size() <= 140))
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
         && data.location is string && data.location in ['Casa', 'Gimnasio', 'Ambos']
         && data.category is string && data.category.size() >= 2 && data.category.size() <= 60
@@ -152,9 +174,17 @@ service cloud.firestore {
         && data.restSeconds is number && data.restSeconds >= 0 && data.restSeconds <= 600
         && (!('load' in data) || (data.load is string && data.load.size() <= 80))
         && data.frequency is string && data.frequency.size() >= 2 && data.frequency.size() <= 60
-        && data.tips is string && data.tips.size() >= 4 && data.tips.size() <= 600
+        && data.tips is string && data.tips.size() <= 600
         && (!('caution' in data) || (data.caution is string && data.caution.size() <= 300))
-        && (!('scheduledDates' in data) || (data.scheduledDates is list && data.scheduledDates.size() <= 90))
+        && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 500 && data.videoUrl.matches('^https://.*$')))
+        && (!('videoId' in data) || isValidId(data.videoId))
+        && (!('videoName' in data) || (data.videoName is string && data.videoName.size() <= 140))
+        && (!('videos' in data) || (
+          data.videos is list &&
+          data.videos.size() <= 10 &&
+          (data.videos.size() == 0 || isValidExerciseVideoItem(data.videos[0]))
+        ))
+        && (!('scheduledDates' in data) || (data.scheduledDates is list && data.scheduledDates.size() <= 90 && (data.scheduledDates.size() == 0 || data.scheduledDates[0] is string)))
         && data.active is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -794,8 +824,12 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (isPatientOwner(getPatientDoc(patientId).data) || isAdmin())
           && incoming().diff(existing()).affectedKeys().hasOnly([
+            'routineId', 'routineTitle', 'routineOrder', 'scheduleMode', 'dailyStartDate',
+            'routineVideoUrl', 'routineVideoId', 'routineVideoName',
             'title', 'location', 'category', 'sets', 'reps', 'restSeconds',
-            'load', 'frequency', 'tips', 'caution', 'scheduledDates', 'active', 'updatedAt'
+            'load', 'frequency', 'tips', 'caution',
+            'videoUrl', 'videoId', 'videoName', 'videos',
+            'scheduledDates', 'active', 'updatedAt'
           ]);
 
         allow delete: if isVerified()

@@ -12,6 +12,7 @@ import {
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -41,6 +42,7 @@ import {
   normalizeEmailAddress,
   resolveRoleForAuthenticatedEmail,
   sanitizeAffectedAreas,
+  sanitizeExerciseVideos,
   sanitizeJumpProtocols,
 } from '../utils/clinicalMath';
 import {
@@ -635,6 +637,20 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       id,
       patientId: String(r.patientId),
       kinesiologistId: String(r.kinesiologistId),
+      routineId: r.routineId ? String(r.routineId) : undefined,
+      routineTitle: r.routineTitle ? String(r.routineTitle) : undefined,
+      routineOrder:
+        typeof r.routineOrder === 'number' && Number.isFinite(r.routineOrder)
+          ? Number(r.routineOrder)
+          : undefined,
+      scheduleMode:
+        r.scheduleMode === 'daily' || r.scheduleMode === 'dates'
+          ? r.scheduleMode
+          : undefined,
+      dailyStartDate: r.dailyStartDate ? String(r.dailyStartDate) : undefined,
+      routineVideoUrl: r.routineVideoUrl ? String(r.routineVideoUrl) : undefined,
+      routineVideoId: r.routineVideoId ? String(r.routineVideoId) : undefined,
+      routineVideoName: r.routineVideoName ? String(r.routineVideoName) : undefined,
       title: String(r.title),
       location: r.location as PrescribedExercise['location'],
       category: String(r.category),
@@ -643,8 +659,15 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       restSeconds: Number(r.restSeconds),
       load: r.load ? String(r.load) : undefined,
       frequency: String(r.frequency),
-      tips: String(r.tips),
+      tips: r.tips ? String(r.tips) : '',
       caution: r.caution ? String(r.caution) : undefined,
+      videoUrl: r.videoUrl ? String(r.videoUrl) : undefined,
+      videoId: r.videoId ? String(r.videoId) : undefined,
+      videoName: r.videoName ? String(r.videoName) : undefined,
+      videos: (() => {
+        const clean = sanitizeExerciseVideos(r.videos);
+        return clean.length > 0 ? clean : undefined;
+      })(),
       scheduledDates: Array.isArray(r.scheduledDates)
         ? r.scheduledDates.map((d) => String(d)).filter(Boolean)
         : undefined,
@@ -1353,6 +1376,17 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         ? Array.from(new Set(data.scheduledDates.map((d) => d.trim()).filter(Boolean))).sort().slice(0, 90)
         : undefined;
 
+      const cleanHttps = (raw?: string): string | undefined => {
+        const trimmed = (raw ?? '').trim().slice(0, 500);
+        if (!trimmed) return undefined;
+        return /^https:\/\/.+$/.test(trimmed) ? trimmed : undefined;
+      };
+      const cleanId = (raw?: string): string | undefined => {
+        const trimmed = (raw ?? '').trim().slice(0, 128);
+        if (!trimmed) return undefined;
+        return /^[a-zA-Z0-9_-]+$/.test(trimmed) ? trimmed : undefined;
+      };
+
       const path = `patients/${patientId}/exercises/${id}`;
       try {
         const payload: Record<string, unknown> = {
@@ -1360,18 +1394,58 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
           kinesiologistId: kineId,
           title: data.title.trim().slice(0, 120),
           location: data.location,
-          category: data.category.trim().slice(0, 60),
+          category: (data.category.trim() || 'Rehabilitación').slice(0, 60),
           sets: Number(data.sets),
           reps: data.reps.trim().slice(0, 40),
           restSeconds: Number(data.restSeconds),
           load: (data.load ?? '').trim().slice(0, 80),
-          frequency: data.frequency.trim().slice(0, 60),
-          tips: data.tips.trim().slice(0, 600),
+          frequency: (data.frequency.trim() || 'Según pauta').slice(0, 60),
+          tips: (data.tips ?? '').trim().slice(0, 600),
           caution: (data.caution ?? '').trim().slice(0, 300),
           active: data.active,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
+
+        const routineId = cleanId(data.routineId);
+        if (routineId) payload.routineId = routineId;
+        const routineTitle = (data.routineTitle ?? '').trim().slice(0, 120);
+        if (routineTitle) payload.routineTitle = routineTitle;
+        if (
+          typeof data.routineOrder === 'number' &&
+          Number.isFinite(data.routineOrder) &&
+          data.routineOrder >= 0 &&
+          data.routineOrder <= 200
+        ) {
+          payload.routineOrder = Math.round(data.routineOrder);
+        }
+        if (data.scheduleMode === 'daily' || data.scheduleMode === 'dates') {
+          payload.scheduleMode = data.scheduleMode;
+        }
+        if (data.dailyStartDate && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(data.dailyStartDate)) {
+          payload.dailyStartDate = data.dailyStartDate;
+        }
+        const routineVideoUrl = cleanHttps(data.routineVideoUrl);
+        if (routineVideoUrl) payload.routineVideoUrl = routineVideoUrl;
+        const routineVideoId = cleanId(data.routineVideoId);
+        if (routineVideoId) payload.routineVideoId = routineVideoId;
+        const routineVideoName = (data.routineVideoName ?? '').trim().slice(0, 140);
+        if (routineVideoName) payload.routineVideoName = routineVideoName;
+
+        const cleanVideos = sanitizeExerciseVideos(data.videos);
+        if (cleanVideos.length > 0) {
+          payload.videos = cleanVideos;
+        }
+
+        const primaryVideo = cleanVideos[0];
+        const videoUrl = cleanHttps(data.videoUrl) ?? primaryVideo?.videoUrl;
+        if (videoUrl) payload.videoUrl = videoUrl;
+        const videoId = cleanId(data.videoId) ?? primaryVideo?.videoId;
+        if (videoId) payload.videoId = videoId;
+        const videoName =
+          (data.videoName ?? '').trim().slice(0, 140) || primaryVideo?.videoName;
+        if (videoName) payload.videoName = videoName;
+
         if (cleanScheduledDates && cleanScheduledDates.length > 0) {
           payload.scheduledDates = cleanScheduledDates;
         }
@@ -1389,9 +1463,30 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       exerciseId: string,
       patch: Partial<Omit<PrescribedExercise, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt' | 'updatedAt'>>,
     ) => {
+      const deletableOptionalKeys = new Set([
+        'routineId',
+        'routineTitle',
+        'dailyStartDate',
+        'routineVideoUrl',
+        'routineVideoId',
+        'routineVideoName',
+        'videoUrl',
+        'videoId',
+        'videoName',
+      ]);
       const cleanPatch: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(patch)) {
-        if (v !== undefined) cleanPatch[k] = v;
+        if (v === undefined) continue;
+        if (k === 'videos') {
+          const cleanVideos = sanitizeExerciseVideos(v);
+          cleanPatch.videos = cleanVideos.length > 0 ? cleanVideos : deleteField();
+          continue;
+        }
+        if (deletableOptionalKeys.has(k) && typeof v === 'string' && v.trim() === '') {
+          cleanPatch[k] = deleteField();
+          continue;
+        }
+        cleanPatch[k] = typeof v === 'string' ? v.trim() : v;
       }
       const path = `patients/${patientId}/exercises/${exerciseId}`;
       try {
@@ -1406,14 +1501,45 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     [],
   );
 
-  const deleteExercise = useCallback(async (patientId: string, exerciseId: string) => {
-    const path = `patients/${patientId}/exercises/${exerciseId}`;
-    try {
-      await deleteDoc(doc(db, `patients/${patientId}/exercises`, exerciseId));
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, path);
-    }
-  }, []);
+  const deleteExercise = useCallback(
+    async (patientId: string, exerciseId: string) => {
+      const existingExercises = cloudData.exercises[patientId] ?? [];
+      const target = existingExercises.find((e) => e.id === exerciseId);
+      const others = existingExercises.filter((e) => e.id !== exerciseId);
+      const path = `patients/${patientId}/exercises/${exerciseId}`;
+      try {
+        await deleteDoc(doc(db, `patients/${patientId}/exercises`, exerciseId));
+        // Clean up any cloud/local MP4 videos that are no longer referenced by any remaining exercise
+        const maybeCleanupVideo = async (vid?: string) => {
+          if (!vid) return;
+          const stillUsed = others.some(
+            (o) =>
+              o.videoId === vid ||
+              o.routineVideoId === vid ||
+              (o.videos ?? []).some((v) => v.videoId === vid),
+          );
+          if (!stillUsed) {
+            await deleteJumpVideo(vid);
+            await deleteCloudJumpVideo(patientId, vid);
+          }
+        };
+        if (target) {
+          const uniqueVideoIds = new Set<string>();
+          if (target.videoId) uniqueVideoIds.add(target.videoId);
+          if (target.routineVideoId) uniqueVideoIds.add(target.routineVideoId);
+          for (const v of target.videos ?? []) {
+            if (v.videoId) uniqueVideoIds.add(v.videoId);
+          }
+          for (const vid of uniqueVideoIds) {
+            await maybeCleanupVideo(vid);
+          }
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    },
+    [cloudData.exercises],
+  );
 
   const addEvolution = useCallback(
     async (

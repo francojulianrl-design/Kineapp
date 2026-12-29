@@ -82,10 +82,28 @@ export interface Patient {
   updatedAt: string;
 }
 
+export type ExerciseScheduleMode = 'dates' | 'daily';
+
+export interface ExerciseVideoAttachment {
+  id: string;
+  label?: string; // optional title/angle e.g. "Vista frontal", "Con banda" (<= 80 chars)
+  videoUrl?: string; // optional external HTTPS video URL (YouTube, Drive, Vimeo, Dropbox, direct MP4)
+  videoId?: string; // optional cloud-synced MP4 video ID (patients/{patientId}/jumpVideos/{videoId})
+  videoName?: string; // original MP4 filename or label (<= 140 chars)
+}
+
 export interface PrescribedExercise {
   id: string;
   patientId: string;
   kinesiologistId: string;
+  routineId?: string;
+  routineTitle?: string;
+  routineOrder?: number;
+  scheduleMode?: ExerciseScheduleMode;
+  dailyStartDate?: string; // YYYY-MM-DD when scheduleMode === 'daily'
+  routineVideoUrl?: string; // optional external HTTPS video URL for the whole routine
+  routineVideoId?: string; // optional cloud-synced MP4 video ID for the whole routine
+  routineVideoName?: string;
   title: string;
   location: ExerciseLocation;
   category: string;
@@ -96,7 +114,11 @@ export interface PrescribedExercise {
   frequency: string;
   tips: string;
   caution?: string;
-  scheduledDates?: string[]; // ISO dates YYYY-MM-DD (blocked on scheduled kine session days)
+  videoUrl?: string; // primary/legacy external HTTPS video URL (YouTube, Drive, Vimeo, Dropbox, direct MP4)
+  videoId?: string; // primary/legacy cloud-synced MP4 video ID (patients/{patientId}/jumpVideos/{videoId})
+  videoName?: string;
+  videos?: ExerciseVideoAttachment[]; // ordered list of up to 10 videos (external links and/or cloud MP4s) per exercise
+  scheduledDates?: string[]; // ISO dates YYYY-MM-DD
   active: boolean;
   createdAt: string;
   updatedAt: string;
