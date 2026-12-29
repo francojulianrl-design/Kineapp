@@ -1435,16 +1435,18 @@ export interface PatientSessionMetrics {
 }
 
 /**
- * Computes clinical session metrics aligned with Chilean kinesiology 10-session order cycles:
+ * Computes clinical session metrics aligned with Chilean kinesiology 10-session order cycles,
+ * based exclusively on scheduled appointments in the Agenda:
  * - planTotalSessions: total sessions in the patient's medical order (default 10)
- * - completedSessions: appointments marked 'Realizada' plus evolutions on dates without a 'Realizada' appointment
+ * - completedSessions: appointments explicitly marked 'Realizada' on or before referenceIso
+ *   (never counting 'Cancelada', 'Confirmada', 'Pendiente', future appointments, or separate evolution notes)
  * - pendingSessions: remaining sessions within the plan (max(0, planTotalSessions - completedSessions))
- * - weeklyCompletedSessions: completed sessions in the current Monday–Sunday week (Realizada appointments + extra evolution dates)
+ * - weeklyCompletedSessions: 'Realizada' appointments in the current Monday–Sunday week (up to referenceIso)
  * - weeklyTargetSessions: target weekly sessions for this patient (e.g. 3 or 5, default 3)
  */
 export function calculatePatientSessionMetrics(
   appointments: Appointment[],
-  evolutions: ClinicalEvolution[],
+  _evolutions: ClinicalEvolution[],
   patientId: string,
   referenceIso: string,
   planTotalSessions: number = DEFAULT_PLAN_SESSIONS,
@@ -1454,11 +1456,14 @@ export function calculatePatientSessionMetrics(
   const safeWeeklyTarget = Math.max(1, Math.min(7, Math.round(weeklyTargetSessions || DEFAULT_WEEKLY_SESSIONS_TARGET)));
 
   const patientAppts = appointments.filter((a) => a.patientId === patientId);
-  const completedAppts = patientAppts.filter((a) => a.status === 'Realizada');
-  const completedApptDates = new Set(completedAppts.map((a) => a.date));
 
-  const extraEvolutions = evolutions.filter((e) => !completedApptDates.has(e.date));
-  const completedSessions = completedAppts.length + extraEvolutions.length;
+  // Count strictly from the Agenda: only appointments explicitly marked 'Realizada' on or before today.
+  // Canceled ('Cancelada'), upcoming ('Confirmada'/'Pendiente'), and future appointments never count.
+  const completedAppts = patientAppts.filter(
+    (a) => a.status === 'Realizada' && a.date <= referenceIso,
+  );
+
+  const completedSessions = completedAppts.length;
   const pendingSessions = Math.max(0, safePlanTotal - completedSessions);
 
   const [y, m, d] = referenceIso.split('-').map(Number);
@@ -1467,14 +1472,9 @@ export function calculatePatientSessionMetrics(
   const weekStartIso = addDaysIso(referenceIso, -mondayOffset);
   const weekEndIso = addDaysIso(weekStartIso, 6);
 
-  const weeklyCompletedAppts = completedAppts.filter(
+  const weeklyCompletedSessions = completedAppts.filter(
     (a) => a.date >= weekStartIso && a.date <= weekEndIso,
-  );
-  const weeklyCompletedApptDates = new Set(weeklyCompletedAppts.map((a) => a.date));
-  const extraWeeklyEvolutions = evolutions.filter(
-    (e) => e.date >= weekStartIso && e.date <= weekEndIso && !weeklyCompletedApptDates.has(e.date),
-  );
-  const weeklyCompletedSessions = weeklyCompletedAppts.length + extraWeeklyEvolutions.length;
+  ).length;
 
   const nextAppointment = getNextPatientAppointment(appointments, patientId, referenceIso);
 

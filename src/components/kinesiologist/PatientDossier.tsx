@@ -1069,7 +1069,21 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
           prescribedExercises={exercises}
           dailyCheckIns={dailyCheckIns}
           workoutLogs={workoutLogs}
-          onAddSession={(data) => addEvolution(patient.id, data)}
+          onAddSession={async (data) => {
+            const saved = await addEvolution(patient.id, data);
+            if (data.date <= todayIso) {
+              const matchingAppt = appointments.find(
+                (a) =>
+                  a.patientId === patient.id &&
+                  a.date === data.date &&
+                  (a.status === 'Confirmada' || a.status === 'Pendiente'),
+              );
+              if (matchingAppt) {
+                await updateAppointment(matchingAppt.id, { status: 'Realizada' });
+              }
+            }
+            return saved;
+          }}
           onDeleteSession={(evolutionId) => deleteEvolution(patient.id, evolutionId)}
         />
       )}

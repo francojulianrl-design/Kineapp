@@ -655,11 +655,12 @@ test('calculatePatientSessionMetrics computes 10-session cycle completed/pending
     },
   ];
 
-  // Plan of 10 sessions, 3 per week -> 4 completed, 6 pending, 1 de 3 this week
+  // Plan of 10 sessions, 3 per week -> strictly based on Agenda: only 1 'Realizada' appointment counts
+  // (evolutions on other dates do NOT inflate completedSessions)
   const metrics3 = calculatePatientSessionMetrics(appts, evolutions, 'pat-sofia', REF_DATE, 10, 3);
   assert.equal(metrics3.planTotalSessions, 10);
-  assert.equal(metrics3.completedSessions, 4);
-  assert.equal(metrics3.pendingSessions, 6);
+  assert.equal(metrics3.completedSessions, 1);
+  assert.equal(metrics3.pendingSessions, 9);
   assert.equal(metrics3.weeklyCompletedSessions, 1);
   assert.equal(metrics3.weeklyTargetSessions, 3);
   assert.equal(metrics3.nextAppointment?.id, 'a-today');
@@ -668,6 +669,160 @@ test('calculatePatientSessionMetrics computes 10-session cycle completed/pending
   const metrics5 = calculatePatientSessionMetrics(appts, evolutions, 'pat-sofia', REF_DATE, 10, 5);
   assert.equal(metrics5.weeklyCompletedSessions, 1);
   assert.equal(metrics5.weeklyTargetSessions, 5);
+});
+
+test('calculatePatientSessionMetrics counts strictly Realizada agenda appointments and ignores canceled, upcoming, and extra evolutions', () => {
+  // Reference date: 2026-12-18 (Friday). Week: Mon 2026-12-14 .. Sun 2026-12-20.
+  // Scenario: 3 completed agenda sessions + 1 canceled + 1 tomorrow + evolutions on mismatched/canceled/future dates
+  const appts: Appointment[] = [
+    {
+      id: 'adolfo-1',
+      kinesiologistId: 'k1',
+      patientId: 'pat-adolfo',
+      patientName: 'Adolfo',
+      patientEmail: 'adolfo@test.cl',
+      date: '2026-12-10',
+      time: '10:00',
+      durationMinutes: 60,
+      sessionType: 'Sesión Kinésica',
+      modality: 'Consulta',
+      status: 'Realizada',
+      createdAt: '2026-12-09T10:00:00Z',
+      updatedAt: '2026-12-10T11:00:00Z',
+    },
+    {
+      id: 'adolfo-2',
+      kinesiologistId: 'k1',
+      patientId: 'pat-adolfo',
+      patientName: 'Adolfo',
+      patientEmail: 'adolfo@test.cl',
+      date: '2026-12-14',
+      time: '10:00',
+      durationMinutes: 60,
+      sessionType: 'Sesión Kinésica',
+      modality: 'Consulta',
+      status: 'Realizada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-14T11:00:00Z',
+    },
+    {
+      id: 'adolfo-3',
+      kinesiologistId: 'k1',
+      patientId: 'pat-adolfo',
+      patientName: 'Adolfo',
+      patientEmail: 'adolfo@test.cl',
+      date: '2026-12-16',
+      time: '10:00',
+      durationMinutes: 60,
+      sessionType: 'Sesión Kinésica',
+      modality: 'Consulta',
+      status: 'Realizada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-16T11:00:00Z',
+    },
+    {
+      id: 'adolfo-canceled',
+      kinesiologistId: 'k1',
+      patientId: 'pat-adolfo',
+      patientName: 'Adolfo',
+      patientEmail: 'adolfo@test.cl',
+      date: '2026-12-17',
+      time: '10:00',
+      durationMinutes: 60,
+      sessionType: 'Sesión Kinésica',
+      modality: 'Consulta',
+      status: 'Cancelada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-17T08:00:00Z',
+    },
+    {
+      id: 'adolfo-tomorrow',
+      kinesiologistId: 'k1',
+      patientId: 'pat-adolfo',
+      patientName: 'Adolfo',
+      patientEmail: 'adolfo@test.cl',
+      date: '2026-12-19',
+      time: '10:00',
+      durationMinutes: 60,
+      sessionType: 'Sesión Kinésica',
+      modality: 'Consulta',
+      status: 'Confirmada',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-17T08:00:00Z',
+    },
+  ];
+
+  const evolutions: ClinicalEvolution[] = [
+    {
+      id: 'evo-different-day',
+      patientId: 'pat-adolfo',
+      kinesiologistId: 'k1',
+      date: '2026-12-15',
+      sessionNumber: 2,
+      painEva: 3,
+      mobilityNotes: 'Registrada un día después',
+      treatmentPerformed: 'Trabajo de fuerza',
+      createdAt: '2026-12-15T09:00:00Z',
+    },
+    {
+      id: 'evo-canceled-day',
+      patientId: 'pat-adolfo',
+      kinesiologistId: 'k1',
+      date: '2026-12-17',
+      sessionNumber: 4,
+      painEva: 2,
+      mobilityNotes: 'Cancelada posteriormente',
+      treatmentPerformed: 'No realizada',
+      createdAt: '2026-12-17T09:00:00Z',
+    },
+    {
+      id: 'evo-future-day',
+      patientId: 'pat-adolfo',
+      kinesiologistId: 'k1',
+      date: '2026-12-19',
+      sessionNumber: 5,
+      painEva: 2,
+      mobilityNotes: 'Borrador sesión mañana',
+      treatmentPerformed: 'Planificación',
+      createdAt: '2026-12-18T09:00:00Z',
+    },
+  ];
+
+  const metrics = calculatePatientSessionMetrics(appts, evolutions, 'pat-adolfo', REF_DATE, 10, 3);
+  assert.equal(metrics.completedSessions, 3);
+  assert.equal(metrics.pendingSessions, 7);
+  assert.equal(metrics.weeklyCompletedSessions, 2); // Dec 14 & Dec 16 only
+  assert.equal(metrics.nextAppointment?.id, 'adolfo-tomorrow');
+
+  // If a morning slot is canceled and rescheduled & completed later the same day, that completed slot counts once
+  const rescheduledSameDayAppts: Appointment[] = [
+    ...appts,
+    {
+      id: 'adolfo-rescheduled-done',
+      kinesiologistId: 'k1',
+      patientId: 'pat-adolfo',
+      patientName: 'Adolfo',
+      patientEmail: 'adolfo@test.cl',
+      date: '2026-12-17',
+      time: '18:00',
+      durationMinutes: 60,
+      sessionType: 'Sesión Kinésica',
+      modality: 'Consulta',
+      status: 'Realizada',
+      createdAt: '2026-12-17T10:00:00Z',
+      updatedAt: '2026-12-17T19:00:00Z',
+    },
+  ];
+  const rescheduledMetrics = calculatePatientSessionMetrics(
+    rescheduledSameDayAppts,
+    evolutions,
+    'pat-adolfo',
+    REF_DATE,
+    10,
+    3,
+  );
+  assert.equal(rescheduledMetrics.completedSessions, 4);
+  assert.equal(rescheduledMetrics.weeklyCompletedSessions, 3);
 });
 
 test('calculateBmi computes accurate IMC categories and rejects out-of-range values', () => {

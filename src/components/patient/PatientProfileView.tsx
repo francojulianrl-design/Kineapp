@@ -13,11 +13,11 @@ import {
   describeBodyScore,
   describeVisceralFatLevel,
   formatBirthDateDisplayEs,
-  formatIsoDate,
   formatShortDateEs,
   getDayShortFromIso,
   resolveEffectivePatientWeightKg,
 } from '../../utils/clinicalMath';
+import { useTodayIso } from '../../utils/useTodayIso';
 import { JumpBiomechanicsPanel } from '../shared/JumpBiomechanicsPanel';
 
 interface PatientProfileViewProps {
@@ -78,7 +78,7 @@ export function PatientProfileView({ patient }: PatientProfileViewProps) {
   const evolutions = getEvolutions(patient.id);
   const bodyCompositions = getBodyCompositions(patient.id);
   const jumpAssessments = getJumpAssessments(patient.id);
-  const todayIso = useMemo(() => formatIsoDate(new Date()), []);
+  const todayIso = useTodayIso();
 
   const displayAge = calculateAgeFromBirthDate(patient.birthDate, todayIso) ?? patient.age;
   const initials = useMemo(() => {
