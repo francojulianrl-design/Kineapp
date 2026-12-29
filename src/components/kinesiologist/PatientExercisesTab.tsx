@@ -3,6 +3,9 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Bookmark,
+  BookmarkCheck,
+  BookmarkPlus,
   Calendar as CalendarIcon,
   ChevronDown,
   ChevronLeft,
@@ -20,6 +23,8 @@ import {
   PlayCircle,
   Plus,
   Repeat,
+  Search,
+  Send,
   Stethoscope,
   Trash2,
   Upload,
@@ -28,6 +33,15 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from '../BrandLogo';
 import { ExerciseVideoList, ExerciseVideoPlayer } from '../shared/ExerciseVideoPlayer';
+import {
+  RoutineTimeOfDayBadge,
+  RoutineTimeOfDayIcon,
+} from '../shared/RoutineTimeOfDayBadge';
+import {
+  QuickSendRoutineModal,
+  type QuickSendRoutineSource,
+} from './QuickSendRoutineModal';
+import { useClinicalStore } from '../../context/ClinicalStoreContext';
 import type {
   Appointment,
   ExerciseLocation,
@@ -35,9 +49,13 @@ import type {
   ExerciseVideoAttachment,
   Patient,
   PrescribedExercise,
+  RoutineTimeOfDay,
+  SavedRoutineExerciseItem,
+  SavedRoutineTemplate,
 } from '../../types/clinical';
 import {
   MAX_VIDEOS_PER_EXERCISE,
+  ROUTINE_TIME_OF_DAY_OPTIONS,
   addDaysIso,
   buildExercisesByDateMap,
   buildMonthlyCalendarGrid,
@@ -56,6 +74,7 @@ import {
   type ExerciseRoutineGroup,
 } from '../../utils/clinicalMath';
 import {
+  cloneCloudJumpVideo,
   prepareAndUploadJumpVideo,
   resolveExternalVideoPlayback,
 } from '../../utils/jumpVideoStorage';
@@ -170,6 +189,14 @@ export function PatientExercisesTab({
   onUpdateExercise,
   onDeleteExercise,
 }: PatientExercisesTabProps) {
+  const {
+    patients,
+    routineTemplates,
+    saveRoutineTemplate,
+    deleteRoutineTemplate,
+    sendRoutineToPatient,
+  } = useClinicalStore();
+
   const todayIso = useMemo(() => formatIsoDate(new Date()), []);
   const [todayYear, todayMonth] = useMemo(() => {
     const [y, m] = todayIso.split('-').map(Number);
@@ -184,14 +211,30 @@ export function PatientExercisesTab({
   const [expandedRoutineKeys, setExpandedRoutineKeys] = useState<Record<string, boolean>>({});
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [busyRoutineKey, setBusyRoutineKey] = useState<string | null>(null);
+  const [savedLibraryKeys, setSavedLibraryKeys] = useState<Record<string, boolean>>({});
+  const [savingLibraryKey, setSavingLibraryKey] = useState<string | null>(null);
+
+  // Saved Routine Library & Quick-Send state
+  const [showLibrary, setShowLibrary] = useState(false);
+  const [librarySearch, setLibrarySearch] = useState('');
+  const [confirmDeleteTemplateId, setConfirmDeleteTemplateId] = useState<string | null>(null);
+  const [quickSendState, setQuickSendState] = useState<{
+    source: QuickSendRoutineSource;
+    initialDate?: string;
+  } | null>(null);
 
   // Routine Builder form state
   const builderRef = useRef<HTMLFormElement | null>(null);
   const [showBuilder, setShowBuilder] = useState(false);
   const [editingRoutineId, setEditingRoutineId] = useState<string | null>(null);
   const [editingOriginalIds, setEditingOriginalIds] = useState<string[]>([]);
+  const [builderSourcePatientId, setBuilderSourcePatientId] = useState<string | undefined>(
+    undefined,
+  );
   const [routineTitle, setRoutineTitle] = useState('');
   const [routineLocation, setRoutineLocation] = useState<ExerciseLocation>('Casa');
+  const [routineTimeOfDay, setRoutineTimeOfDay] = useState<RoutineTimeOfDay>('Libre');
+  const [saveToLibraryOnSubmit, setSaveToLibraryOnSubmit] = useState(true);
   const [scheduleMode, setScheduleMode] = useState<ExerciseScheduleMode>('dates');
   const [dailyStartDate, setDailyStartDate] = useState(todayIso);
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
@@ -215,12 +258,24 @@ export function PatientExercisesTab({
 
   const activeExercises = useMemo(() => exercises.filter((ex) => ex.active), [exercises]);
   const allRoutineGroups = useMemo(() => groupExercisesIntoRoutines(exercises), [exercises]);
+  const filteredTemplates = useMemo(() => {
+    const q = librarySearch.trim().toLowerCase();
+    if (!q) return routineTemplates;
+    return routineTemplates.filter(
+      (tpl) =>
+        tpl.title.toLowerCase().includes(q) ||
+        tpl.location.toLowerCase().includes(q) ||
+        (tpl.timeOfDay ?? '').toLowerCase().includes(q) ||
+        tpl.exercises.some((ex) => ex.title.toLowerCase().includes(q)),
+    );
+  }, [routineTemplates, librarySearch]);
 
   useEffect(() => {
     setOpenDayIso(null);
     setShowBuilder(false);
     setEditingRoutineId(null);
     setConfirmDeleteKey(null);
+    setQuickSendState(null);
   }, [patient.id]);
 
   // Close day detail dialog on Escape
@@ -291,8 +346,11 @@ export function PatientExercisesTab({
 
     setEditingRoutineId(null);
     setEditingOriginalIds([]);
+    setBuilderSourcePatientId(undefined);
     setRoutineTitle('');
     setRoutineLocation('Casa');
+    setRoutineTimeOfDay('Libre');
+    setSaveToLibraryOnSubmit(true);
     setScheduleMode('dates');
     setDailyStartDate(todayIso);
     setSelectedDates(prefillDate ? [prefillDate] : []);
@@ -323,8 +381,11 @@ export function PatientExercisesTab({
       group.routineId || `rut-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     setEditingRoutineId(routineId);
     setEditingOriginalIds(group.exercises.map((ex) => ex.id));
+    setBuilderSourcePatientId(undefined);
     setRoutineTitle(group.routineTitle);
     setRoutineLocation(group.location);
+    setRoutineTimeOfDay(group.timeOfDay ?? 'Libre');
+    setSaveToLibraryOnSubmit(false);
     setScheduleMode(group.scheduleMode);
     setDailyStartDate(group.dailyStartDate || todayIso);
     setSelectedDates(sanitizeScheduledDates(group.scheduledDates));
@@ -382,6 +443,174 @@ export function PatientExercisesTab({
     window.setTimeout(() => {
       builderRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 60);
+  };
+
+  const loadTemplateIntoBuilder = (tpl: SavedRoutineTemplate, prefillDate?: string) => {
+    setEditingRoutineId(null);
+    setEditingOriginalIds([]);
+    setBuilderSourcePatientId(tpl.sourcePatientId);
+    setRoutineTitle(tpl.title);
+    setRoutineLocation(tpl.location);
+    setRoutineTimeOfDay(tpl.timeOfDay ?? 'Libre');
+    setSaveToLibraryOnSubmit(false);
+    setScheduleMode(prefillDate ? 'dates' : (tpl.scheduleMode ?? 'dates'));
+    setDailyStartDate(prefillDate || todayIso);
+    setSelectedDates(prefillDate ? [prefillDate] : [todayIso]);
+    setDateInput(prefillDate || todayIso);
+
+    if (tpl.routineVideoUrl) {
+      setRoutineVideoMode('url');
+      setRoutineVideoUrl(tpl.routineVideoUrl);
+      setRoutineVideoId('');
+      setRoutineVideoName('');
+    } else if (tpl.routineVideoId) {
+      setRoutineVideoMode('mp4');
+      setRoutineVideoUrl('');
+      setRoutineVideoId(tpl.routineVideoId);
+      setRoutineVideoName(tpl.routineVideoName || 'rutina.mp4');
+    } else {
+      setRoutineVideoMode('none');
+      setRoutineVideoUrl('');
+      setRoutineVideoId('');
+      setRoutineVideoName('');
+    }
+    setRoutineVideoUploading(false);
+    setRoutineVideoError(null);
+
+    setDrafts(
+      tpl.exercises.map((ex) => ({
+        localKey: makeDraftKey(),
+        title: ex.title,
+        category: ex.category || 'Rehabilitación',
+        sets: String(ex.sets),
+        reps: ex.reps,
+        restSeconds: String(ex.restSeconds),
+        load: ex.load || '',
+        tips: ex.tips || '',
+        caution: ex.caution || '',
+        videos: (ex.videos ?? []).map((v) => ({
+          localKey: makeDraftKey(),
+          id: v.id || makeVideoId(),
+          label: v.label || '',
+          mode: v.videoUrl ? 'url' : 'mp4',
+          videoUrl: v.videoUrl || '',
+          videoId: v.videoId || '',
+          videoName: v.videoName || '',
+          uploading: false,
+          uploadStatus: '',
+          uploadProgress: 0,
+          uploadError: null,
+        })),
+      })),
+    );
+    setFormError(null);
+    setShowLibrary(false);
+    setShowBuilder(true);
+    setOpenDayIso(null);
+    window.setTimeout(() => {
+      builderRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+
+  const buildQuickSendFromGroup = (group: ExerciseRoutineGroup): QuickSendRoutineSource => ({
+    title: group.routineTitle,
+    location: group.location,
+    timeOfDay: group.timeOfDay,
+    scheduleMode: group.scheduleMode,
+    sourcePatientId: patient.id,
+    routineVideoUrl: group.routineVideoUrl,
+    routineVideoId: group.routineVideoId,
+    routineVideoName: group.routineVideoName,
+    exercises: group.exercises.map((ex) => {
+      const videos = getExerciseVideos(ex);
+      const item: SavedRoutineExerciseItem = {
+        title: ex.title,
+        category: ex.category || 'Rehabilitación',
+        sets: ex.sets,
+        reps: ex.reps,
+        restSeconds: ex.restSeconds,
+        tips: ex.tips || '',
+      };
+      if (ex.load) item.load = ex.load;
+      if (ex.caution) item.caution = ex.caution;
+      if (videos.length > 0) item.videos = videos;
+      return item;
+    }),
+  });
+
+  const buildQuickSendFromTemplate = (tpl: SavedRoutineTemplate): QuickSendRoutineSource => ({
+    title: tpl.title,
+    location: tpl.location,
+    timeOfDay: tpl.timeOfDay,
+    scheduleMode: tpl.scheduleMode,
+    sourcePatientId: tpl.sourcePatientId,
+    routineVideoUrl: tpl.routineVideoUrl,
+    routineVideoId: tpl.routineVideoId,
+    routineVideoName: tpl.routineVideoName,
+    exercises: tpl.exercises,
+  });
+
+  const handleSaveGroupToLibrary = async (group: ExerciseRoutineGroup) => {
+    setSavingLibraryKey(group.key);
+    try {
+      const source = buildQuickSendFromGroup(group);
+      await saveRoutineTemplate({
+        sourcePatientId: patient.id,
+        title: source.title,
+        location: source.location,
+        timeOfDay: source.timeOfDay,
+        scheduleMode: source.scheduleMode,
+        routineVideoUrl: source.routineVideoUrl,
+        routineVideoId: source.routineVideoId,
+        routineVideoName: source.routineVideoName,
+        exercises: source.exercises,
+      });
+      setSavedLibraryKeys((prev) => ({ ...prev, [group.key]: true }));
+      setFormSuccess(
+        `Rutina "${source.title}" guardada en tu biblioteca para reenviarla cuando quieras.`,
+      );
+      window.setTimeout(() => setFormSuccess(null), 4500);
+    } catch (err) {
+      setFormError(formatClinicalSaveError(err, 'No se pudo guardar en la biblioteca.'));
+    } finally {
+      setSavingLibraryKey(null);
+    }
+  };
+
+  const handleQuickSendSubmit = async (
+    targetPatientId: string,
+    options: {
+      routineTitle: string;
+      location: ExerciseLocation;
+      timeOfDay: RoutineTimeOfDay;
+      scheduleMode: ExerciseScheduleMode;
+      scheduledDates: string[];
+      dailyStartDate: string;
+    },
+  ) => {
+    if (!quickSendState) return;
+    const { source } = quickSendState;
+    const count = await sendRoutineToPatient(targetPatientId, {
+      sourcePatientId: source.sourcePatientId,
+      routineTitle: options.routineTitle,
+      location: options.location,
+      timeOfDay: options.timeOfDay,
+      scheduleMode: options.scheduleMode,
+      scheduledDates: options.scheduledDates,
+      dailyStartDate: options.dailyStartDate,
+      routineVideoUrl: source.routineVideoUrl,
+      routineVideoId: source.routineVideoId,
+      routineVideoName: source.routineVideoName,
+      exercises: source.exercises,
+    });
+    const targetPatient = patients.find((p) => p.id === targetPatientId);
+    const targetFirstName = targetPatient?.fullName.split(' ')[0] || 'el paciente';
+    const momentSuffix =
+      options.timeOfDay && options.timeOfDay !== 'Libre' ? ` (${options.timeOfDay})` : '';
+    setFormSuccess(
+      `Rutina "${options.routineTitle}"${momentSuffix} enviada a ${targetFirstName} (${count} ${count === 1 ? 'ejercicio' : 'ejercicios'}).`,
+    );
+    window.setTimeout(() => setFormSuccess(null), 5000);
   };
 
   // Schedule date management (all dates allowed, including kine session days)
@@ -785,16 +1014,71 @@ export function PatientExercisesTab({
         editingRoutineId ||
         `rut-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
+      // If loaded from a template belonging to a different patient, clone any cloud MP4s cleanly
+      const needsCrossPatientClone =
+        Boolean(builderSourcePatientId) && builderSourcePatientId !== patient.id;
+      const clonedMp4Cache = new Map<string, { videoId: string; videoName: string }>();
+      const resolveMp4IfNeeded = async (
+        vid: string,
+        fallbackName: string,
+      ): Promise<{ videoId: string; videoName: string }> => {
+        if (!vid || !needsCrossPatientClone) {
+          return { videoId: vid, videoName: fallbackName };
+        }
+        const hit = clonedMp4Cache.get(vid);
+        if (hit) return hit;
+        const cloned = await cloneCloudJumpVideo(
+          builderSourcePatientId,
+          patient.id,
+          vid,
+          fallbackName || 'video.mp4',
+        );
+        const resolved = cloned ?? { videoId: vid, videoName: fallbackName };
+        clonedMp4Cache.set(vid, resolved);
+        return resolved;
+      };
+
+      const resolvedRoutineMp4 = cleanRoutineVideoId
+        ? await resolveMp4IfNeeded(cleanRoutineVideoId, cleanRoutineVideoName)
+        : { videoId: '', videoName: '' };
+
       const keptExistingIds = new Set<string>();
+      const templateExercises: SavedRoutineExerciseItem[] = [];
 
       for (let idx = 0; idx < drafts.length; idx += 1) {
         const d = drafts[idx];
-        const cleanVideos = prepareDraftVideos(d);
+        const rawVideos = prepareDraftVideos(d);
+        const cleanVideos: ExerciseVideoAttachment[] = [];
+        for (const v of rawVideos) {
+          if (v.videoId) {
+            const resolved = await resolveMp4IfNeeded(v.videoId, v.videoName ?? 'video.mp4');
+            cleanVideos.push({
+              ...v,
+              videoId: resolved.videoId,
+              videoName: resolved.videoName,
+            });
+          } else {
+            cleanVideos.push(v);
+          }
+        }
         const primaryVideo = cleanVideos[0];
         const cleanExVideoUrl = primaryVideo?.videoUrl ?? '';
         const cleanExVideoId = primaryVideo?.videoId ?? '';
         const cleanExVideoName = primaryVideo?.videoName ?? '';
         const cleanCategory = d.category.trim() || 'Rehabilitación';
+
+        const tplItem: SavedRoutineExerciseItem = {
+          title: d.title.trim(),
+          category: cleanCategory,
+          sets: Number(d.sets),
+          reps: d.reps.trim(),
+          restSeconds: Number(d.restSeconds),
+          tips: d.tips.trim(),
+        };
+        if (d.load.trim()) tplItem.load = d.load.trim();
+        if (d.caution.trim()) tplItem.caution = d.caution.trim();
+        if (cleanVideos.length > 0) tplItem.videos = cleanVideos;
+        templateExercises.push(tplItem);
 
         if (d.existingId) {
           keptExistingIds.add(d.existingId);
@@ -813,11 +1097,12 @@ export function PatientExercisesTab({
             routineId: targetRoutineId,
             routineTitle: cleanRoutineTitle,
             routineOrder: idx,
+            timeOfDay: routineTimeOfDay,
             scheduleMode,
             dailyStartDate: cleanDailyStart ?? '',
             routineVideoUrl: cleanRoutineVideoUrl,
-            routineVideoId: cleanRoutineVideoId,
-            routineVideoName: cleanRoutineVideoName,
+            routineVideoId: resolvedRoutineMp4.videoId,
+            routineVideoName: resolvedRoutineMp4.videoName,
             videoUrl: cleanExVideoUrl,
             videoId: cleanExVideoId,
             videoName: cleanExVideoName,
@@ -840,11 +1125,12 @@ export function PatientExercisesTab({
             routineId: targetRoutineId,
             routineTitle: cleanRoutineTitle,
             routineOrder: idx,
+            timeOfDay: routineTimeOfDay,
             scheduleMode,
             dailyStartDate: cleanDailyStart,
             routineVideoUrl: cleanRoutineVideoUrl || undefined,
-            routineVideoId: cleanRoutineVideoId || undefined,
-            routineVideoName: cleanRoutineVideoName || undefined,
+            routineVideoId: resolvedRoutineMp4.videoId || undefined,
+            routineVideoName: resolvedRoutineMp4.videoName || undefined,
             videoUrl: cleanExVideoUrl || undefined,
             videoId: cleanExVideoId || undefined,
             videoName: cleanExVideoName || undefined,
@@ -862,13 +1148,34 @@ export function PatientExercisesTab({
         }
       }
 
+      // Also save reusable template to kinesiologist's library if checked
+      let savedInLib = false;
+      if (saveToLibraryOnSubmit && templateExercises.length > 0) {
+        try {
+          await saveRoutineTemplate({
+            sourcePatientId: patient.id,
+            title: cleanRoutineTitle,
+            location: routineLocation,
+            timeOfDay: routineTimeOfDay,
+            scheduleMode,
+            routineVideoUrl: cleanRoutineVideoUrl || undefined,
+            routineVideoId: resolvedRoutineMp4.videoId || undefined,
+            routineVideoName: resolvedRoutineMp4.videoName || undefined,
+            exercises: templateExercises,
+          });
+          savedInLib = true;
+        } catch {
+          // Do not fail the patient prescription if library save encounters a transient error
+        }
+      }
+
       const wasEdit = Boolean(editingRoutineId);
       setShowBuilder(false);
       resetBuilder();
       setFormSuccess(
         wasEdit
-          ? `Rutina "${cleanRoutineTitle}" actualizada (${drafts.length} ${drafts.length === 1 ? 'ejercicio' : 'ejercicios'}).`
-          : `Rutina "${cleanRoutineTitle}" guardada y enviada a la app de ${patient.fullName.split(' ')[0]} (${drafts.length} ${drafts.length === 1 ? 'ejercicio' : 'ejercicios'}).`,
+          ? `Rutina "${cleanRoutineTitle}" actualizada (${drafts.length} ${drafts.length === 1 ? 'ejercicio' : 'ejercicios'})${savedInLib ? ' y guardada en biblioteca' : ''}.`
+          : `Rutina "${cleanRoutineTitle}" enviada a la app de ${patient.fullName.split(' ')[0]} (${drafts.length} ${drafts.length === 1 ? 'ejercicio' : 'ejercicios'})${savedInLib ? ' y guardada en tu biblioteca' : ''}.`,
       );
       window.setTimeout(() => setFormSuccess(null), 5000);
     } catch (error) {
@@ -941,24 +1248,38 @@ export function PatientExercisesTab({
             Rutinas y plan de ejercicios (Casa / Gym)
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Crea rutinas diarias o para días específicos, agrega todos los ejercicios que necesites y adjunta enlaces de video o archivos MP4.
+            Asigna rutinas de mañana, tarde o noche, guarda tus entrenamientos y reenvíalos en segundos a cualquier día o paciente.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            if (showBuilder) {
-              setShowBuilder(false);
-              resetBuilder();
-            } else {
-              openNewRoutineBuilder();
-            }
-          }}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#18181B] text-white text-xs font-medium hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          {showBuilder ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-          {showBuilder ? 'Cerrar editor' : 'Nueva rutina'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowLibrary((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              showLibrary
+                ? 'bg-teal-50 border-[#0F766E] text-[#0F766E]'
+                : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <Bookmark className="w-3.5 h-3.5" />
+            Biblioteca guardada ({routineTemplates.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (showBuilder) {
+                setShowBuilder(false);
+                resetBuilder();
+              } else {
+                openNewRoutineBuilder();
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#18181B] text-white text-xs font-medium hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {showBuilder ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+            {showBuilder ? 'Cerrar editor' : 'Nueva rutina'}
+          </button>
+        </div>
       </div>
 
       {/* Confirmation Banner */}
@@ -976,6 +1297,167 @@ export function PatientExercisesTab({
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+      )}
+
+      {/* Collapsible Saved Routine Library Drawer */}
+      {showLibrary && (
+        <div className="bg-white border border-teal-200/80 rounded-2xl p-5 space-y-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+            <div>
+              <h3 className="font-display text-sm font-bold text-[#18181B] flex items-center gap-2">
+                <Bookmark className="w-4 h-4 text-[#0F766E]" />
+                Mi biblioteca de entrenamientos guardados ({routineTemplates.length})
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Envía cualquier entrenamiento guardado a {patient.fullName.split(' ')[0]} o a otro paciente sin volver a escribir ejercicios ni subir videos.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowLibrary(false)}
+              aria-label="Cerrar biblioteca"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-[#18181B] hover:bg-slate-100 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {routineTemplates.length > 0 && (
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={librarySearch}
+                onChange={(e) => setLibrarySearch(e.target.value)}
+                placeholder="Buscar rutina guardada por nombre, momento (Mañana/Noche) o ejercicio..."
+                className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-slate-50/50 focus:bg-white"
+              />
+            </div>
+          )}
+
+          {routineTemplates.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-5 text-center space-y-1.5">
+              <BookmarkPlus className="w-5 h-5 text-slate-400 mx-auto" />
+              <p className="text-xs font-semibold text-[#18181B]">
+                Todavía no tienes entrenamientos guardados en tu biblioteca
+              </p>
+              <p className="text-[11px] text-slate-500 max-w-md mx-auto">
+                Al crear una nueva rutina se guardará automáticamente si dejas marcada la casilla, o toca <span className="font-semibold text-slate-700">"Guardar"</span> en cualquiera de las rutinas ya prescritas abajo.
+              </p>
+            </div>
+          ) : filteredTemplates.length === 0 ? (
+            <p className="text-xs text-slate-500 text-center py-4">
+              No se encontraron rutinas guardadas para "{librarySearch}".
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[380px] overflow-y-auto pr-1">
+              {filteredTemplates.map((tpl) => {
+                const videoCount =
+                  (tpl.routineVideoUrl || tpl.routineVideoId ? 1 : 0) +
+                  tpl.exercises.reduce((acc, ex) => acc + (ex.videos?.length ?? 0), 0);
+                const isConfirming = confirmDeleteTemplateId === tpl.id;
+
+                return (
+                  <div
+                    key={tpl.id}
+                    className="rounded-xl border border-slate-200 bg-slate-50/40 p-3.5 flex flex-col justify-between gap-3"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold ${locationChipClasses(tpl.location)}`}
+                        >
+                          {tpl.location === 'Casa' ? (
+                            <Home className="w-2.5 h-2.5" />
+                          ) : (
+                            <Dumbbell className="w-2.5 h-2.5" />
+                          )}
+                          {tpl.location}
+                        </span>
+                        <RoutineTimeOfDayBadge timeOfDay={tpl.timeOfDay} compact />
+                        {videoCount > 0 && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-[10px] font-semibold text-[#0F766E] tabular-nums">
+                            <Video className="w-2.5 h-2.5" />
+                            {videoCount}
+                          </span>
+                        )}
+                      </div>
+
+                      <h4 className="font-display text-sm font-bold text-[#18181B]">
+                        {tpl.title}
+                      </h4>
+
+                      <p className="text-[11px] text-slate-600 line-clamp-2">
+                        <span className="font-semibold text-slate-700 tabular-nums">
+                          {tpl.exercises.length}{' '}
+                          {tpl.exercises.length === 1 ? 'ejercicio' : 'ejercicios'}:
+                        </span>{' '}
+                        {tpl.exercises.map((ex) => ex.title).join(' · ')}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setQuickSendState({
+                            source: buildQuickSendFromTemplate(tpl),
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F766E] text-white text-[11px] font-semibold hover:bg-[#115E59] cursor-pointer"
+                      >
+                        <Send className="w-3 h-3" />
+                        Enviar rápido
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => loadTemplateIntoBuilder(tpl)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        Editar antes
+                      </button>
+
+                      <div className="ml-auto">
+                        {isConfirming ? (
+                          <div className="inline-flex items-center gap-1 bg-red-50 border border-red-200 rounded-lg px-2 py-1 text-[10px]">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void deleteRoutineTemplate(tpl.id);
+                                setConfirmDeleteTemplateId(null);
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-[#B91C1C] text-white font-semibold cursor-pointer"
+                            >
+                              Eliminar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteTemplateId(null)}
+                              className="px-1 py-0.5 text-slate-600 cursor-pointer"
+                            >
+                              No
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteTemplateId(tpl.id)}
+                            title="Eliminar de biblioteca"
+                            className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-[#B91C1C] cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -1047,6 +1529,41 @@ export function PatientExercisesTab({
                   <option value="Gimnasio">Gimnasio</option>
                   <option value="Ambos">Ambos (Casa y Gym)</option>
                 </select>
+              </div>
+            </div>
+
+            {/* Momento del día: Mañana / Tarde / Noche / Cualquier hora */}
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-700">
+                  Momento del día (para organizar varias rutinas en un mismo día)
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {ROUTINE_TIME_OF_DAY_OPTIONS.map((opt) => {
+                  const selected = routineTimeOfDay === opt;
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => setRoutineTimeOfDay(opt)}
+                      className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                        selected
+                          ? opt === 'Mañana'
+                            ? 'bg-amber-50 border-amber-400 text-[#B45309]'
+                            : opt === 'Tarde'
+                              ? 'bg-sky-50 border-sky-400 text-[#0369A1]'
+                              : opt === 'Noche'
+                                ? 'bg-indigo-50 border-indigo-400 text-[#3730A3]'
+                                : 'bg-[#18181B] border-[#18181B] text-white'
+                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <RoutineTimeOfDayIcon timeOfDay={opt} className="w-3.5 h-3.5 shrink-0" />
+                      <span>{opt === 'Libre' ? 'Cualquier hora' : opt}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -1783,35 +2300,47 @@ export function PatientExercisesTab({
           </div>
 
           {/* Builder Actions */}
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={() => {
-                setShowBuilder(false);
-                resetBuilder();
-              }}
-              className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={isSaving || anyVideoUploading}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#115E59] disabled:opacity-50 cursor-pointer"
-            >
-              {isSaving ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <BrandLogo variant="dark" size="btn" showWordmark={false} />
-              )}
-              {anyVideoUploading
-                ? 'Esperando carga de video...'
-                : isSaving
-                  ? 'Guardando rutina...'
-                  : editingRoutineId
-                    ? 'Guardar cambios de la rutina'
-                    : 'Guardar rutina y enviar a app paciente'}
-            </button>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={saveToLibraryOnSubmit}
+                onChange={(e) => setSaveToLibraryOnSubmit(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E]"
+              />
+              <span>Guardar también en mi biblioteca para reenviar fácilmente</span>
+            </label>
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBuilder(false);
+                  resetBuilder();
+                }}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={isSaving || anyVideoUploading}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#115E59] disabled:opacity-50 cursor-pointer"
+              >
+                {isSaving ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <BrandLogo variant="dark" size="btn" showWordmark={false} />
+                )}
+                {anyVideoUploading
+                  ? 'Esperando carga de video...'
+                  : isSaving
+                    ? 'Guardando rutina...'
+                    : editingRoutineId
+                      ? 'Guardar cambios de la rutina'
+                      : 'Guardar rutina y enviar a app paciente'}
+              </button>
+            </div>
           </div>
         </form>
       )}
@@ -1870,6 +2399,8 @@ export function PatientExercisesTab({
                           {group.location}
                         </span>
 
+                        <RoutineTimeOfDayBadge timeOfDay={group.timeOfDay} />
+
                         {group.scheduleMode === 'daily' ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-[#15803D]">
                             <Repeat className="w-3 h-3" />
@@ -1914,6 +2445,41 @@ export function PatientExercisesTab({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setQuickSendState({
+                            source: buildQuickSendFromGroup(group),
+                          })
+                        }
+                        title="Reenviar esta rutina a otros días, momento del día o a otro paciente"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#115E59] cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        Reenviar
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={savingLibraryKey === group.key}
+                        onClick={() => void handleSaveGroupToLibrary(group)}
+                        title="Guardar esta rutina en tu biblioteca reutilizable"
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                          savedLibraryKeys[group.key]
+                            ? 'bg-emerald-50 border-emerald-200 text-[#15803D]'
+                            : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {savingLibraryKey === group.key ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : savedLibraryKeys[group.key] ? (
+                          <BookmarkCheck className="w-3.5 h-3.5" />
+                        ) : (
+                          <BookmarkPlus className="w-3.5 h-3.5" />
+                        )}
+                        {savedLibraryKeys[group.key] ? 'Guardada' : 'Guardar'}
+                      </button>
+
                       <button
                         type="button"
                         onClick={() =>
@@ -2224,8 +2790,14 @@ export function PatientExercisesTab({
                     <div
                       key={grp.key}
                       className={`px-1.5 py-0.5 rounded-md border text-[10px] font-medium truncate flex items-center gap-1 ${locationChipClasses(grp.location)}`}
-                      title={`${grp.routineTitle} (${grp.exercises.length} ej.)`}
+                      title={`${grp.timeOfDay && grp.timeOfDay !== 'Libre' ? `[${grp.timeOfDay}] ` : ''}${grp.routineTitle} (${grp.exercises.length} ej.)`}
                     >
+                      {grp.timeOfDay && grp.timeOfDay !== 'Libre' && (
+                        <RoutineTimeOfDayIcon
+                          timeOfDay={grp.timeOfDay}
+                          className="w-2.5 h-2.5 shrink-0 opacity-85"
+                        />
+                      )}
                       {grp.scheduleMode === 'daily' && (
                         <Repeat className="w-2.5 h-2.5 shrink-0 opacity-80" />
                       )}
@@ -2426,6 +2998,7 @@ export function PatientExercisesTab({
                                   )}
                                   {group.location}
                                 </span>
+                                <RoutineTimeOfDayBadge timeOfDay={group.timeOfDay} />
                                 {group.scheduleMode === 'daily' && (
                                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-[#15803D]">
                                     <Repeat className="w-3 h-3" />
@@ -2436,14 +3009,29 @@ export function PatientExercisesTab({
                                   {group.routineTitle}
                                 </h5>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => openEditRoutineBuilder(group)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                              >
-                                <Edit3 className="w-3 h-3" />
-                                Editar rutina
-                              </button>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenDayIso(null);
+                                    setQuickSendState({
+                                      source: buildQuickSendFromGroup(group),
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#0F766E] text-white text-[11px] font-semibold hover:bg-[#115E59] cursor-pointer"
+                                >
+                                  <Send className="w-3 h-3" />
+                                  Reenviar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditRoutineBuilder(group)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                  Editar
+                                </button>
+                              </div>
                             </div>
 
                             {(group.routineVideoUrl || group.routineVideoId) && (
@@ -2555,6 +3143,51 @@ export function PatientExercisesTab({
                       </ul>
                     </div>
                   )}
+              {/* Quick-Send from Saved Routine Library directly onto this day */}
+              {routineTemplates.length > 0 && openDayIso && (
+                <div className="space-y-2.5 pt-4 border-t border-slate-100">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                    <Bookmark className="w-3.5 h-3.5 text-[#0F766E]" />
+                    Enviar rutina guardada para el {formatShortDateEs(openDayIso)}
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {routineTemplates.slice(0, 6).map((tpl) => (
+                      <div
+                        key={tpl.id}
+                        className="flex items-center justify-between gap-2 p-2.5 rounded-lg border border-slate-200 bg-slate-50/50"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-xs font-semibold text-[#18181B] truncate">
+                              {tpl.title}
+                            </p>
+                            <RoutineTimeOfDayBadge timeOfDay={tpl.timeOfDay} compact />
+                          </div>
+                          <p className="text-[11px] text-slate-500 tabular-nums">
+                            {tpl.location} · {tpl.exercises.length}{' '}
+                            {tpl.exercises.length === 1 ? 'ej.' : 'ejs.'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetIso = openDayIso;
+                            setOpenDayIso(null);
+                            setQuickSendState({
+                              source: buildQuickSendFromTemplate(tpl),
+                              initialDate: targetIso,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0F766E] text-white text-[11px] font-semibold hover:bg-[#115E59] shrink-0 cursor-pointer"
+                        >
+                          <Send className="w-3 h-3" />
+                          Enviar
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Modal Footer */}
@@ -2569,6 +3202,18 @@ export function PatientExercisesTab({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Quick-Send Modal (Reenviar rutina existente o guardada) */}
+      {quickSendState && (
+        <QuickSendRoutineModal
+          source={quickSendState.source}
+          currentPatient={patient}
+          patients={patients}
+          initialDate={quickSendState.initialDate}
+          onClose={() => setQuickSendState(null)}
+          onSend={handleQuickSendSubmit}
+        />
       )}
     </section>
   );

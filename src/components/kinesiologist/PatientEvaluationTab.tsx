@@ -1,16 +1,19 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   ClipboardList,
   HeartPulse,
+  Pencil,
   Plus,
   Scale,
   Stethoscope,
   Trash2,
+  X,
 } from 'lucide-react';
 import { BrandLogo } from '../BrandLogo';
 import type {
@@ -63,6 +66,10 @@ interface PatientEvaluationTabProps {
   patient: Patient;
   evaluations: ClinicalEvaluation[];
   onAddEvaluation: (
+    data: Omit<ClinicalEvaluation, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
+  ) => Promise<void>;
+  onUpdateEvaluation: (
+    evaluationId: string,
     data: Omit<ClinicalEvaluation, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
   ) => Promise<void>;
 }
@@ -169,10 +176,15 @@ function DetailRow({ label, value }: { label: string; value?: string | number | 
   );
 }
 
+function numToInput(value: number | undefined): string {
+  return value !== undefined && Number.isFinite(value) ? String(value) : '';
+}
+
 export function PatientEvaluationTab({
   patient,
   evaluations,
   onAddEvaluation,
+  onUpdateEvaluation,
 }: PatientEvaluationTabProps) {
   const todayIso = useMemo(() => formatIsoDate(new Date()), []);
   const sortedEvaluations = useMemo(
@@ -180,12 +192,21 @@ export function PatientEvaluationTab({
     [evaluations],
   );
 
+  const formRef = useRef<HTMLFormElement | null>(null);
+
   // Auto-open form when the patient has no evaluations yet (e.g. immediately after adding a patient)
   const [showForm, setShowForm] = useState(evaluations.length === 0);
+  const [editingEvaluationId, setEditingEvaluationId] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<EvalSectionId>(1);
   const [expandedEvalId, setExpandedEvalId] = useState<string | null>(sortedEvaluations[0]?.id ?? null);
   const [evalError, setEvalError] = useState<string | null>(null);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+
+  const editingEvaluation = useMemo(
+    () => (editingEvaluationId ? evaluations.find((ev) => ev.id === editingEvaluationId) ?? null : null),
+    [evaluations, editingEvaluationId],
+  );
 
   const syncedDiagnoses = useMemo(
     () => resolveSyncedPatientDiagnoses(patient, evaluations),
@@ -284,11 +305,13 @@ export function PatientEvaluationTab({
     return Array.from(map.entries());
   }, []);
 
-  // Reset form defaults when switching to a different patient or syncing patient diagnoses
+  // Reset form defaults only when switching to a different patient
   useEffect(() => {
     setShowForm(evaluations.length === 0);
+    setEditingEvaluationId(null);
     setActiveSection(1);
     setEvalError(null);
+    setSaveNotice(null);
     setEvalDate(todayIso);
     setEvalType(evaluations.length === 0 ? 'Inicial' : 'Reevaluación');
     setMedicalDiagnosis(syncedDiagnoses.medicalDiagnosis);
@@ -299,14 +322,27 @@ export function PatientEvaluationTab({
       [...evaluations].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))[0]?.id ??
         null,
     );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [patient.id]);
+
+  // Keep fresh defaults synchronized when form is closed (never clobbering an active new/edit session)
+  useEffect(() => {
+    if (showForm || editingEvaluationId) return;
+    setEvalDate(todayIso);
+    setEvalType(evaluations.length === 0 ? 'Inicial' : 'Reevaluación');
+    setMedicalDiagnosis(syncedDiagnoses.medicalDiagnosis);
+    setClinicalSummary(syncedDiagnoses.kinesicDiagnosisAndPrognosis);
+    setBcWeightKg(patient.weightKg !== undefined ? String(patient.weightKg) : '');
+    setBcHeightCm(patient.heightCm !== undefined ? String(patient.heightCm) : '');
   }, [
-    patient.id,
+    showForm,
+    editingEvaluationId,
+    todayIso,
+    evaluations.length,
     syncedDiagnoses.medicalDiagnosis,
     syncedDiagnoses.kinesicDiagnosisAndPrognosis,
     patient.weightKg,
     patient.heightCm,
-    todayIso,
-    evaluations.length,
   ]);
 
   const resetFormFields = () => {
@@ -375,6 +411,256 @@ export function PatientEvaluationTab({
     setBcNotes('');
     setEvalError(null);
   };
+
+  const startEditingEvaluation = (ev: ClinicalEvaluation, initialSection: EvalSectionId = 1) => {
+    setEditingEvaluationId(ev.id);
+    setSaveNotice(null);
+    setEvalError(null);
+
+    setEvalDate(ev.date);
+    setEvalType(ev.type);
+
+    // 1. Anamnesis
+    setMedicalDiagnosis(ev.anamnesis?.medicalDiagnosis ?? '');
+    setChiefComplaint(ev.anamnesis?.chiefComplaint ?? '');
+    setPresentIllness(ev.anamnesis?.presentIllness ?? '');
+    setMorbidHistory(ev.anamnesis?.morbidHistory ?? '');
+    setSurgicalTraumaHistory(ev.anamnesis?.surgicalTraumaHistory ?? '');
+    setMedications(ev.anamnesis?.medications ?? '');
+    setHabits(ev.anamnesis?.habits ?? '');
+    setPsychosocialContext(ev.anamnesis?.psychosocialContext ?? '');
+
+    // 2. Dolor
+    setPainRestEva(numToInput(ev.painRestEva) || '0');
+    setPainMovementEva(numToInput(ev.painMovementEva) || '0');
+    setPainWorstEva(numToInput(ev.painAssessment?.painWorstEva));
+    setLocationRadiation(ev.painAssessment?.locationRadiation ?? '');
+    setPainCharacters(ev.painAssessment?.character ?? []);
+    setBehavior24h(ev.painAssessment?.behavior24h ?? '');
+    setAggravatingFactors(ev.painAssessment?.aggravatingFactors ?? '');
+    setRelievingFactors(ev.painAssessment?.relievingFactors ?? '');
+
+    // 3. Examen Físico
+    setVitalPA(ev.physicalExam?.vitalPA ?? '');
+    setVitalFC(ev.physicalExam?.vitalFC ?? '');
+    setVitalFR(ev.physicalExam?.vitalFR ?? '');
+    setVitalSpO2(ev.physicalExam?.vitalSpO2 ?? '');
+    setGeneralState(ev.physicalExam?.generalState ?? '');
+    setPosture(ev.physicalExam?.posture ?? '');
+    setVolumeTrophism(ev.physicalExam?.volumeTrophism ?? '');
+    setLocalTemperature(ev.physicalExam?.localTemperature ?? '');
+    setSoftTissues(ev.physicalExam?.softTissues ?? '');
+    setEdemaMeasurement(ev.physicalExam?.edemaMeasurement ?? '');
+
+    // 4. Neuromusculoesquelética y Funcional
+    const existingRomEntries = ev.neuroMsk?.romEntries;
+    if (existingRomEntries && existingRomEntries.length > 0) {
+      setRomRows(
+        existingRomEntries.map((rom) => ({
+          id: rom.id || makeRowId('rom'),
+          jointLabel: rom.jointLabel ?? '',
+          activeDegrees: numToInput(rom.activeDegrees),
+          passiveDegrees: numToInput(rom.passiveDegrees),
+          contralateralDegrees: numToInput(rom.contralateralDegrees),
+          endFeel: rom.endFeel ?? '',
+        })),
+      );
+    } else {
+      setRomRows([
+        {
+          id: makeRowId('rom'),
+          jointLabel: ev.romJointLabel ?? '',
+          activeDegrees: numToInput(ev.romDegrees),
+          passiveDegrees: numToInput(ev.neuroMsk?.romPassiveDegrees),
+          contralateralDegrees: numToInput(ev.neuroMsk?.romContralateralDegrees),
+          endFeel: ev.neuroMsk?.endFeel ?? '',
+        },
+      ]);
+    }
+
+    const existingStrengthEntries = ev.neuroMsk?.strengthEntries;
+    if (existingStrengthEntries && existingStrengthEntries.length > 0) {
+      setStrengthRows(
+        existingStrengthEntries.map((st) => ({
+          id: st.id || makeRowId('str'),
+          muscle: st.muscle ?? '',
+          side: st.side ?? 'Bilateral',
+          daniels: numToInput(st.daniels) || '4',
+          dynamometry: st.dynamometry ?? '',
+        })),
+      );
+    } else {
+      setStrengthRows([
+        {
+          id: makeRowId('str'),
+          muscle: '',
+          side: 'Bilateral',
+          daniels: numToInput(ev.strengthDaniels) || '4',
+          dynamometry: '',
+        },
+      ]);
+    }
+
+    setStrengthNotes(ev.neuroMsk?.strengthNotes ?? '');
+    setFlexibility(ev.neuroMsk?.flexibility ?? '');
+    setNeuroSensitivity(ev.neuroMsk?.neuroSensitivity ?? '');
+    setNeuroReflexes(ev.neuroMsk?.neuroReflexes ?? '');
+    setNeuroToneAshworth(ev.neuroMsk?.neuroToneAshworth ?? '');
+    setSpecialTests(ev.neuroMsk?.specialTests ?? '');
+    setGaitAnalysis(ev.neuroMsk?.gaitAnalysis ?? '');
+    setFunctionalTestName(ev.functionalTestName ?? '');
+    setFunctionalScore(numToInput(ev.functionalScore) || '0');
+    setFunctionalNotes(ev.neuroMsk?.functionalNotes ?? '');
+    setClinicalSummary(ev.clinicalSummary ?? '');
+
+    // 5. Composición Corporal (strictly hydrate from this evaluation to avoid phantom writes)
+    const bc = ev.bodyComposition;
+    setBcWeightKg(numToInput(bc?.weightKg));
+    setBcHeightCm(numToInput(bc?.heightCm));
+    setBcFatFreeMassKg(numToInput(bc?.fatFreeMassKg));
+    setBcBodyScore(numToInput(bc?.bodyScore));
+    setBcBodyFatPercent(numToInput(bc?.bodyFatPercent));
+    setBcTotalFatMassKg(numToInput(bc?.totalFatMassKg));
+    setBcVisceralFatLevel(numToInput(bc?.visceralFatLevel));
+    setBcMuscleMassKg(numToInput(bc?.muscleMassKg));
+    setBcMusclePercent(numToInput(bc?.musclePercent));
+    setBcSkeletalMuscleMassKg(numToInput(bc?.skeletalMuscleMassKg));
+    setBcProteinMassKg(numToInput(bc?.proteinMassKg));
+    setBcProteinPercent(numToInput(bc?.proteinPercent));
+    setBcBodyWaterKg(numToInput(bc?.bodyWaterKg));
+    setBcBodyWaterPercent(numToInput(bc?.bodyWaterPercent));
+    setBcBoneMineralMassKg(numToInput(bc?.boneMineralMassKg));
+    setBcBoneMineralPercent(numToInput(bc?.boneMineralPercent));
+    setBcNotes(bc?.notes ?? '');
+
+    setActiveSection(initialSection);
+    setShowForm(true);
+    setExpandedEvalId(ev.id);
+    window.requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  const handleCloseForm = () => {
+    setEditingEvaluationId(null);
+    resetFormFields();
+    setShowForm(false);
+  };
+
+  const sectionHasDraftContent: Record<EvalSectionId, boolean> = useMemo(
+    () => ({
+      1: Boolean(
+        medicalDiagnosis.trim() ||
+          chiefComplaint.trim() ||
+          presentIllness.trim() ||
+          morbidHistory.trim() ||
+          surgicalTraumaHistory.trim() ||
+          medications.trim() ||
+          habits.trim() ||
+          psychosocialContext.trim(),
+      ),
+      2: Boolean(
+        painRestEva.trim() ||
+          painMovementEva.trim() ||
+          painWorstEva.trim() ||
+          locationRadiation.trim() ||
+          painCharacters.length > 0 ||
+          behavior24h.trim() ||
+          aggravatingFactors.trim() ||
+          relievingFactors.trim(),
+      ),
+      3: Boolean(
+        vitalPA.trim() ||
+          vitalFC.trim() ||
+          vitalFR.trim() ||
+          vitalSpO2.trim() ||
+          generalState.trim() ||
+          posture.trim() ||
+          volumeTrophism.trim() ||
+          localTemperature.trim() ||
+          softTissues.trim() ||
+          edemaMeasurement.trim(),
+      ),
+      4: Boolean(
+        clinicalSummary.trim() ||
+          romRows.some((r) => r.jointLabel.trim()) ||
+          strengthRows.some((r) => r.muscle.trim()) ||
+          specialTests.trim() ||
+          gaitAnalysis.trim() ||
+          functionalNotes.trim(),
+      ),
+      5: Boolean(
+        bcWeightKg.trim() ||
+          bcHeightCm.trim() ||
+          bcFatFreeMassKg.trim() ||
+          bcBodyScore.trim() ||
+          bcBodyFatPercent.trim() ||
+          bcTotalFatMassKg.trim() ||
+          bcVisceralFatLevel.trim() ||
+          bcMuscleMassKg.trim() ||
+          bcMusclePercent.trim() ||
+          bcSkeletalMuscleMassKg.trim() ||
+          bcProteinMassKg.trim() ||
+          bcProteinPercent.trim() ||
+          bcBodyWaterKg.trim() ||
+          bcBodyWaterPercent.trim() ||
+          bcBoneMineralMassKg.trim() ||
+          bcBoneMineralPercent.trim() ||
+          bcNotes.trim(),
+      ),
+    }),
+    [
+      medicalDiagnosis,
+      chiefComplaint,
+      presentIllness,
+      morbidHistory,
+      surgicalTraumaHistory,
+      medications,
+      habits,
+      psychosocialContext,
+      painRestEva,
+      painMovementEva,
+      painWorstEva,
+      locationRadiation,
+      painCharacters,
+      behavior24h,
+      aggravatingFactors,
+      relievingFactors,
+      vitalPA,
+      vitalFC,
+      vitalFR,
+      vitalSpO2,
+      generalState,
+      posture,
+      volumeTrophism,
+      localTemperature,
+      softTissues,
+      edemaMeasurement,
+      clinicalSummary,
+      romRows,
+      strengthRows,
+      specialTests,
+      gaitAnalysis,
+      functionalNotes,
+      bcWeightKg,
+      bcHeightCm,
+      bcFatFreeMassKg,
+      bcBodyScore,
+      bcBodyFatPercent,
+      bcTotalFatMassKg,
+      bcVisceralFatLevel,
+      bcMuscleMassKg,
+      bcMusclePercent,
+      bcSkeletalMuscleMassKg,
+      bcProteinMassKg,
+      bcProteinPercent,
+      bcBodyWaterKg,
+      bcBodyWaterPercent,
+      bcBoneMineralMassKg,
+      bcBoneMineralPercent,
+      bcNotes,
+    ],
+  );
 
   const togglePainCharacter = (ch: PainCharacter) => {
     setPainCharacters((prev) =>
@@ -578,28 +864,47 @@ export function PatientEvaluationTab({
       functionalNotes: functionalNotes.trim() || undefined,
     };
 
+    const evaluationPayload: Omit<
+      ClinicalEvaluation,
+      'id' | 'patientId' | 'kinesiologistId' | 'createdAt'
+    > = {
+      date: evalDate,
+      type: evalType,
+      painRestEva: parsedPainRest,
+      painMovementEva: parsedPainMove,
+      romDegrees: primaryRom.activeDegrees,
+      romJointLabel: primaryRom.jointLabel,
+      strengthDaniels: primaryDaniels,
+      functionalTestName: functionalTestName.trim(),
+      functionalScore: parsedFunctionalScore,
+      clinicalSummary: effectiveSummary,
+      anamnesis: hasAnyValue(anamnesis) ? anamnesis : undefined,
+      painAssessment: hasAnyValue(painAssessment) ? painAssessment : undefined,
+      physicalExam: hasAnyValue(physicalExam) ? physicalExam : undefined,
+      neuroMsk: hasAnyValue(neuroMsk) ? neuroMsk : undefined,
+      bodyComposition: hasAnyValue(bodyComposition) ? bodyComposition : undefined,
+    };
+
     setEvalError(null);
     setIsSaving(true);
     try {
-      await onAddEvaluation({
-        date: evalDate,
-        type: evalType,
-        painRestEva: parsedPainRest,
-        painMovementEva: parsedPainMove,
-        romDegrees: primaryRom.activeDegrees,
-        romJointLabel: primaryRom.jointLabel,
-        strengthDaniels: primaryDaniels,
-        functionalTestName: functionalTestName.trim(),
-        functionalScore: parsedFunctionalScore,
-        clinicalSummary: effectiveSummary,
-        anamnesis: hasAnyValue(anamnesis) ? anamnesis : undefined,
-        painAssessment: hasAnyValue(painAssessment) ? painAssessment : undefined,
-        physicalExam: hasAnyValue(physicalExam) ? physicalExam : undefined,
-        neuroMsk: hasAnyValue(neuroMsk) ? neuroMsk : undefined,
-        bodyComposition: hasAnyValue(bodyComposition) ? bodyComposition : undefined,
-      });
-      resetFormFields();
-      setShowForm(false);
+      if (editingEvaluationId) {
+        const updatedId = editingEvaluationId;
+        await onUpdateEvaluation(updatedId, evaluationPayload);
+        setEditingEvaluationId(null);
+        resetFormFields();
+        setShowForm(false);
+        setExpandedEvalId(updatedId);
+        setSaveNotice(
+          'Evaluación actualizada correctamente. Los nuevos datos ya se reflejan en la ficha clínica y en la app del paciente.',
+        );
+      } else {
+        await onAddEvaluation(evaluationPayload);
+        resetFormFields();
+        setShowForm(false);
+        setSaveNotice('Evaluación clínica guardada correctamente.');
+      }
+      window.setTimeout(() => setSaveNotice(null), 5000);
     } catch (saveError) {
       setEvalError(formatEvaluationSaveError(saveError));
     } finally {
@@ -615,44 +920,88 @@ export function PatientEvaluationTab({
             Evaluación kinésica integral
           </h2>
           <p className="text-xs text-slate-500">
-            Anamnesis, evaluación del dolor, examen físico, valoración neuromusculoesquelética y composición corporal.
+            Anamnesis, evaluación del dolor, examen físico, valoración neuromusculoesquelética y composición corporal. Puedes editar cualquier evaluación ya registrada para completar datos pendientes.
           </p>
         </div>
         <button
           type="button"
           onClick={() => {
-            if (!showForm) {
-              setEvalType(evaluations.length === 0 ? 'Inicial' : 'Reevaluación');
-              setMedicalDiagnosis(syncedDiagnoses.medicalDiagnosis);
-              setClinicalSummary(syncedDiagnoses.kinesicDiagnosisAndPrognosis);
-              setBcWeightKg(patient.weightKg !== undefined ? String(patient.weightKg) : '');
-              setBcHeightCm(patient.heightCm !== undefined ? String(patient.heightCm) : '');
-              setActiveSection(1);
+            if (showForm) {
+              handleCloseForm();
+              return;
             }
-            setShowForm((v) => !v);
+            setEditingEvaluationId(null);
+            resetFormFields();
+            setShowForm(true);
           }}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#18181B] text-white text-xs font-medium hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#18181B] text-white text-xs font-medium hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <Plus className="w-4 h-4" />
-          {showForm ? 'Cerrar formulario' : 'Nueva evaluación'}
+          {showForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+          {showForm
+            ? editingEvaluationId
+              ? 'Cancelar edición'
+              : 'Cerrar formulario'
+            : 'Nueva evaluación'}
         </button>
       </div>
+
+      {saveNotice && (
+        <div
+          role="status"
+          data-testid="evaluation-saved-notice"
+          className="px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-medium text-[#15803D] flex items-center justify-between gap-2"
+        >
+          <span className="inline-flex items-center gap-2">
+            <Check className="w-4 h-4 shrink-0" />
+            {saveNotice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setSaveNotice(null)}
+            aria-label="Cerrar aviso"
+            className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Structured 5-Section Clinical Evaluation Form */}
       {showForm && (
         <form
+          ref={formRef}
           onSubmit={handleSubmit}
           noValidate
-          className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+          className={`bg-white border rounded-xl overflow-hidden ${
+            editingEvaluationId ? 'border-teal-300 ring-1 ring-teal-200/70' : 'border-slate-200'
+          }`}
         >
           {/* Top Bar: Date, Type */}
-          <div className="px-6 py-4 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-end justify-between gap-4">
+          <div
+            className={`px-6 py-4 border-b flex flex-wrap items-end justify-between gap-4 ${
+              editingEvaluationId
+                ? 'bg-teal-50/70 border-teal-200/80'
+                : 'bg-slate-50/80 border-slate-200'
+            }`}
+          >
             <div>
-              <h3 className="font-display text-sm font-semibold text-[#18181B]">
-                Ficha de evaluación — {patient.fullName}
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Completa las secciones clínicas y composición corporal (báscula Xiaomi) en la ficha del paciente.
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-display text-sm font-semibold text-[#18181B]">
+                  {editingEvaluation
+                    ? `Editando evaluación ${editingEvaluation.type} (${formatShortDateEs(editingEvaluation.date)}) — ${patient.fullName}`
+                    : `Ficha de evaluación — ${patient.fullName}`}
+                </h3>
+                {editingEvaluation && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-100 text-[#0F766E] text-[11px] font-semibold">
+                    <Pencil className="w-3 h-3" />
+                    Modo edición
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-600 mt-0.5">
+                {editingEvaluation
+                  ? 'Modifica cualquier dato ya ingresado o completa secciones pendientes (como Composición Corporal) y guarda los cambios sobre esta misma evaluación.'
+                  : 'Completa las secciones clínicas y composición corporal (báscula Xiaomi) en la ficha del paciente.'}
               </p>
             </div>
 
@@ -696,6 +1045,7 @@ export function PatientEvaluationTab({
             {SECTION_META.map((sec) => {
               const Icon = sec.icon;
               const isCurrent = activeSection === sec.id;
+              const hasData = sectionHasDraftContent[sec.id];
               return (
                 <button
                   key={sec.id}
@@ -703,7 +1053,7 @@ export function PatientEvaluationTab({
                   role="tab"
                   aria-selected={isCurrent}
                   onClick={() => setActiveSection(sec.id)}
-                  className={`flex items-center justify-center lg:justify-start gap-2 px-4 py-3 text-xs font-medium border-b-2 transition-colors text-left ${
+                  className={`flex items-center justify-center lg:justify-start gap-2 px-4 py-3 text-xs font-medium border-b-2 transition-colors text-left cursor-pointer ${
                     isCurrent
                       ? 'border-[#0F766E] text-[#0F766E] bg-teal-50/40'
                       : 'border-transparent text-slate-600 hover:text-[#18181B] hover:bg-slate-50'
@@ -711,6 +1061,19 @@ export function PatientEvaluationTab({
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">{sec.shortTitle}</span>
+                  {hasData ? (
+                    <span
+                      title="Sección con datos ingresados"
+                      className="ml-auto w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                    />
+                  ) : (
+                    editingEvaluationId && (
+                      <span
+                        title="Sección sin datos aún"
+                        className="ml-auto w-2 h-2 rounded-full bg-amber-300 shrink-0"
+                      />
+                    )
+                  )}
                 </button>
               );
             })}
@@ -2035,18 +2398,23 @@ export function PatientEvaluationTab({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowForm(false)}
-                  className="px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  onClick={handleCloseForm}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={isSaving}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-medium hover:bg-[#115E59] disabled:opacity-60"
+                  data-testid="save-evaluation-btn"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-medium hover:bg-[#115E59] disabled:opacity-60 cursor-pointer"
                 >
                   <BrandLogo variant="dark" size="btn" showWordmark={false} />
-                  {isSaving ? 'Guardando...' : 'Guardar evaluación'}
+                  {isSaving
+                    ? 'Guardando...'
+                    : editingEvaluationId
+                      ? 'Guardar cambios'
+                      : 'Guardar evaluación'}
                 </button>
               </div>
             </div>
@@ -2068,12 +2436,21 @@ export function PatientEvaluationTab({
         <div className="space-y-3">
           {sortedEvaluations.map((ev) => {
             const isExpanded = expandedEvalId === ev.id;
-            const hasStructured =
-              hasAnyValue(ev.anamnesis) ||
-              hasAnyValue(ev.painAssessment) ||
-              hasAnyValue(ev.physicalExam) ||
-              hasAnyValue(ev.neuroMsk) ||
-              hasAnyValue(ev.bodyComposition);
+            const isBeingEdited = editingEvaluationId === ev.id;
+            const hasAnamnesis = hasAnyValue(ev.anamnesis);
+            const hasPainDetails = hasAnyValue(ev.painAssessment);
+            const hasPhysical = hasAnyValue(ev.physicalExam);
+            const hasNeuro = hasAnyValue(ev.neuroMsk);
+            const hasBodyComp = hasAnyValue(ev.bodyComposition);
+
+            const missingSections: Array<{ id: EvalSectionId; label: string }> = [];
+            if (!hasAnamnesis) missingSections.push({ id: 1, label: 'Anamnesis' });
+            if (!hasPainDetails) missingSections.push({ id: 2, label: 'Detalle del dolor' });
+            if (!hasPhysical) missingSections.push({ id: 3, label: 'Examen físico' });
+            if (!hasNeuro) missingSections.push({ id: 4, label: 'Neuromusculoesquelética' });
+            if (!hasBodyComp) {
+              missingSections.push({ id: 5, label: 'Composición corporal (Xiaomi)' });
+            }
 
             const savedRomList: RomJointEntry[] =
               ev.neuroMsk?.romEntries && ev.neuroMsk.romEntries.length > 0
@@ -2092,7 +2469,12 @@ export function PatientEvaluationTab({
             const savedStrengthList: MuscleStrengthEntry[] = ev.neuroMsk?.strengthEntries ?? [];
 
             return (
-              <article key={ev.id} className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <article
+                key={ev.id}
+                className={`bg-white border rounded-xl overflow-hidden transition-colors ${
+                  isBeingEdited ? 'border-teal-400 ring-1 ring-teal-200' : 'border-slate-200'
+                }`}
+              >
                 <div className="p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 font-mono tabular-nums">
@@ -2101,9 +2483,14 @@ export function PatientEvaluationTab({
                       <span>{formatShortDateEs(ev.date)}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-sans text-slate-700">{ev.romJointLabel}</span>
+                      {isBeingEdited && (
+                        <span className="font-sans inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-50 text-[#0F766E] border border-teal-200 text-[11px] font-semibold">
+                          Editando arriba
+                        </span>
+                      )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                       <p className="font-mono tabular-nums text-xs text-slate-600">
                         EVA {ev.painRestEva}/{ev.painMovementEva}
                         {ev.painAssessment?.painWorstEva !== undefined
@@ -2111,26 +2498,47 @@ export function PatientEvaluationTab({
                           : ''}{' '}
                         · ROM {ev.romDegrees}° · Daniels {ev.strengthDaniels}/5 · {ev.functionalScore}%
                       </p>
-                      {hasStructured && (
+
+                      {!hasBodyComp && (
                         <button
                           type="button"
-                          onClick={() => setExpandedEvalId(isExpanded ? null : ev.id)}
-                          aria-expanded={isExpanded}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-[#0F766E] hover:text-[#115E59] whitespace-nowrap"
+                          data-testid={`complete-body-comp-${ev.id}`}
+                          onClick={() => startEditingEvaluation(ev, 5)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-teal-200 bg-teal-50/70 text-[11px] font-semibold text-[#0F766E] hover:bg-teal-100/80 transition-colors whitespace-nowrap cursor-pointer"
                         >
-                          {isExpanded ? (
-                            <>
-                              Ocultar detalle
-                              <ChevronUp className="w-3.5 h-3.5" />
-                            </>
-                          ) : (
-                            <>
-                              Ver evaluación completa
-                              <ChevronDown className="w-3.5 h-3.5" />
-                            </>
-                          )}
+                          <Scale className="w-3 h-3" />
+                          + Composición corporal
                         </button>
                       )}
+
+                      <button
+                        type="button"
+                        data-testid={`edit-evaluation-${ev.id}`}
+                        onClick={() => startEditingEvaluation(ev, 1)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        Editar
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setExpandedEvalId(isExpanded ? null : ev.id)}
+                        aria-expanded={isExpanded}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#0F766E] hover:text-[#115E59] whitespace-nowrap cursor-pointer"
+                      >
+                        {isExpanded ? (
+                          <>
+                            Ocultar detalle
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          </>
+                        ) : (
+                          <>
+                            Ver evaluación completa
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          </>
+                        )}
+                      </button>
                     </div>
                   </div>
 
@@ -2142,15 +2550,25 @@ export function PatientEvaluationTab({
                   </div>
                 </div>
 
-                {/* Expanded 4-Section Clinical Report */}
-                {isExpanded && hasStructured && (
+                {/* Expanded 5-Section Clinical Report */}
+                {isExpanded && (
                   <div className="px-5 pb-5 pt-4 bg-slate-50/60 border-t border-slate-100 grid grid-cols-1 lg:grid-cols-2 gap-5">
                     {/* 1. Anamnesis */}
-                    {hasAnyValue(ev.anamnesis) && (
+                    {hasAnamnesis && (
                       <div className="bg-white border border-slate-200/80 rounded-lg p-4 space-y-2.5">
-                        <h5 className="font-display text-xs font-semibold uppercase tracking-wide text-[#0F766E]">
-                          1. Anamnesis
-                        </h5>
+                        <div className="flex items-center justify-between gap-2">
+                          <h5 className="font-display text-xs font-semibold uppercase tracking-wide text-[#0F766E]">
+                            1. Anamnesis
+                          </h5>
+                          <button
+                            type="button"
+                            onClick={() => startEditingEvaluation(ev, 1)}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#0F766E] cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            Editar
+                          </button>
+                        </div>
                         <dl className="space-y-2">
                           <DetailRow label="Diagnóstico médico" value={ev.anamnesis?.medicalDiagnosis} />
                           <DetailRow label="Motivo de consulta" value={ev.anamnesis?.chiefComplaint} />
@@ -2171,11 +2589,21 @@ export function PatientEvaluationTab({
                     )}
 
                     {/* 2. Dolor */}
-                    {hasAnyValue(ev.painAssessment) && (
+                    {hasPainDetails && (
                       <div className="bg-white border border-slate-200/80 rounded-lg p-4 space-y-2.5">
-                        <h5 className="font-display text-xs font-semibold uppercase tracking-wide text-[#0F766E]">
-                          2. Evaluación del Dolor
-                        </h5>
+                        <div className="flex items-center justify-between gap-2">
+                          <h5 className="font-display text-xs font-semibold uppercase tracking-wide text-[#0F766E]">
+                            2. Evaluación del Dolor
+                          </h5>
+                          <button
+                            type="button"
+                            onClick={() => startEditingEvaluation(ev, 2)}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#0F766E] cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            Editar
+                          </button>
+                        </div>
                         <dl className="space-y-2">
                           <DetailRow
                             label="Intensidad EVA / ENA (0–10)"
@@ -2204,11 +2632,21 @@ export function PatientEvaluationTab({
                     )}
 
                     {/* 3. Examen Físico */}
-                    {hasAnyValue(ev.physicalExam) && (
+                    {hasPhysical && (
                       <div className="bg-white border border-slate-200/80 rounded-lg p-4 space-y-2.5">
-                        <h5 className="font-display text-xs font-semibold uppercase tracking-wide text-[#0F766E]">
-                          3. Examen Físico
-                        </h5>
+                        <div className="flex items-center justify-between gap-2">
+                          <h5 className="font-display text-xs font-semibold uppercase tracking-wide text-[#0F766E]">
+                            3. Examen Físico
+                          </h5>
+                          <button
+                            type="button"
+                            onClick={() => startEditingEvaluation(ev, 3)}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#0F766E] cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            Editar
+                          </button>
+                        </div>
                         <dl className="space-y-2">
                           {(ev.physicalExam?.vitalPA ||
                             ev.physicalExam?.vitalFC ||
@@ -2240,11 +2678,21 @@ export function PatientEvaluationTab({
                     )}
 
                     {/* 4. Neuromusculoesquelética y Funcional */}
-                    {hasAnyValue(ev.neuroMsk) && (
+                    {hasNeuro && (
                       <div className="bg-white border border-slate-200/80 rounded-lg p-4 space-y-3">
-                        <h5 className="font-display text-xs font-semibold uppercase tracking-wide text-[#0F766E]">
-                          4. Evaluación Neuromusculoesquelética y Funcional
-                        </h5>
+                        <div className="flex items-center justify-between gap-2">
+                          <h5 className="font-display text-xs font-semibold uppercase tracking-wide text-[#0F766E]">
+                            4. Evaluación Neuromusculoesquelética y Funcional
+                          </h5>
+                          <button
+                            type="button"
+                            onClick={() => startEditingEvaluation(ev, 4)}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#0F766E] cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            Editar
+                          </button>
+                        </div>
 
                         {/* Multi-joint ROM list */}
                         <div>
@@ -2327,7 +2775,7 @@ export function PatientEvaluationTab({
                     )}
 
                     {/* 5. Composición Corporal (Báscula Xiaomi) */}
-                    {hasAnyValue(ev.bodyComposition) && (() => {
+                    {hasBodyComp && (() => {
                       const bc = ev.bodyComposition!;
                       const bcBmi = calculateBmi(bc.weightKg, bc.heightCm ?? patient.heightCm);
                       const bcScoreInfo =
@@ -2343,9 +2791,19 @@ export function PatientEvaluationTab({
                             <h5 className="font-display text-xs font-semibold uppercase tracking-wide text-[#0F766E]">
                               5. Composición Corporal (Báscula Xiaomi)
                             </h5>
-                            <span className="text-xs text-slate-500 tabular-nums">
-                              {formatShortDateEs(ev.date)}
-                            </span>
+                            <div className="flex items-center gap-3">
+                              <span className="text-xs text-slate-500 tabular-nums">
+                                {formatShortDateEs(ev.date)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => startEditingEvaluation(ev, 5)}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#0F766E] cursor-pointer"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                Editar composición
+                              </button>
+                            </div>
                           </div>
 
                           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -2528,6 +2986,41 @@ export function PatientEvaluationTab({
                         </div>
                       );
                     })()}
+
+                    {/* Pending / Unfilled Sections Quick-Complete Strip */}
+                    {missingSections.length > 0 && (
+                      <div className="lg:col-span-2 rounded-xl border border-dashed border-slate-300 bg-white/80 p-4 flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <p className="text-xs font-semibold text-[#18181B]">
+                            Datos pendientes por ingresar en esta evaluación
+                          </p>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Haz clic en cualquier sección para completarla sin crear una evaluación nueva.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {missingSections.map((sec) => (
+                            <button
+                              key={sec.id}
+                              type="button"
+                              onClick={() => startEditingEvaluation(ev, sec.id)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                                sec.id === 5
+                                  ? 'bg-[#0F766E] text-white hover:bg-[#115E59]'
+                                  : 'border border-slate-300 bg-white text-slate-700 hover:border-teal-400 hover:text-[#0F766E]'
+                              }`}
+                            >
+                              {sec.id === 5 ? (
+                                <Scale className="w-3.5 h-3.5" />
+                              ) : (
+                                <Plus className="w-3.5 h-3.5" />
+                              )}
+                              {sec.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </article>

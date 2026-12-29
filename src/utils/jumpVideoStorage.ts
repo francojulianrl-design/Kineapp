@@ -681,3 +681,52 @@ export async function prepareAndUploadJumpVideo(
 
   return { videoId, videoName, blob: readyBlob };
 }
+
+/**
+ * Ensures an existing cloud-synced MP4 video is available under `targetPatientId`.
+ * - If `sourcePatientId === targetPatientId`, reuses the existing `sourceVideoId` with zero re-upload.
+ * - If sending a saved/prescribed routine to a different patient, downloads (or loads from IndexedDB)
+ *   and uploads a clean copy under `targetPatientId` with a fresh `videoId`.
+ */
+export async function cloneCloudJumpVideo(
+  sourcePatientId: string | undefined,
+  targetPatientId: string,
+  sourceVideoId: string,
+  fallbackFileName = 'video.mp4',
+): Promise<{ videoId: string; videoName: string } | null> {
+  const trimmedSourceId = sourceVideoId.trim();
+  if (!trimmedSourceId) return null;
+
+  if (sourcePatientId && sourcePatientId === targetPatientId) {
+    return {
+      videoId: trimmedSourceId,
+      videoName: fallbackFileName.trim().slice(0, 140) || 'video.mp4',
+    };
+  }
+
+  let blob: Blob | null = null;
+  let fileName = fallbackFileName.trim().slice(0, 140) || 'video.mp4';
+
+  const cached = await getJumpVideoBlob(trimmedSourceId);
+  if (cached) {
+    blob = cached.blob;
+    fileName = cached.fileName || fileName;
+  } else if (sourcePatientId) {
+    const downloaded = await downloadJumpVideoFromCloud(sourcePatientId, trimmedSourceId);
+    if (downloaded) {
+      blob = downloaded.blob;
+      fileName = downloaded.fileName || fileName;
+    }
+  }
+
+  if (!blob) {
+    return null;
+  }
+
+  const newVideoId = `vid-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  await cacheJumpVideoBlob(newVideoId, blob, fileName);
+  await uploadJumpVideoToCloud(targetPatientId, newVideoId, blob, fileName);
+
+  return { videoId: newVideoId, videoName: fileName };
+}
+

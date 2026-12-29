@@ -113,6 +113,7 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
     updateEvolution,
     deleteEvolution,
     addEvaluation,
+    updateEvaluation,
     addJumpAssessment,
     deleteJumpAssessment,
     addReminder,
@@ -1079,6 +1080,9 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
           patient={patient}
           evaluations={evaluations}
           onAddEvaluation={(data) => addEvaluation(patient.id, data)}
+          onUpdateEvaluation={(evaluationId, data) =>
+            updateEvaluation(patient.id, evaluationId, data)
+          }
         />
       )}
 

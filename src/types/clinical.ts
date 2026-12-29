@@ -83,6 +83,7 @@ export interface Patient {
 }
 
 export type ExerciseScheduleMode = 'dates' | 'daily';
+export type RoutineTimeOfDay = 'Mañana' | 'Tarde' | 'Noche' | 'Libre';
 
 export interface ExerciseVideoAttachment {
   id: string;
@@ -92,6 +93,34 @@ export interface ExerciseVideoAttachment {
   videoName?: string; // original MP4 filename or label (<= 140 chars)
 }
 
+export interface SavedRoutineExerciseItem {
+  title: string;
+  category: string;
+  sets: number;
+  reps: string;
+  restSeconds: number;
+  load?: string;
+  tips: string;
+  caution?: string;
+  videos?: ExerciseVideoAttachment[];
+}
+
+export interface SavedRoutineTemplate {
+  id: string;
+  kinesiologistId: string;
+  sourcePatientId?: string; // original patient whose cloud MP4 videoIds are referenced (enables cross-patient cloning)
+  title: string;
+  location: ExerciseLocation;
+  timeOfDay?: RoutineTimeOfDay;
+  scheduleMode?: ExerciseScheduleMode;
+  routineVideoUrl?: string;
+  routineVideoId?: string;
+  routineVideoName?: string;
+  exercises: SavedRoutineExerciseItem[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PrescribedExercise {
   id: string;
   patientId: string;
@@ -99,6 +128,7 @@ export interface PrescribedExercise {
   routineId?: string;
   routineTitle?: string;
   routineOrder?: number;
+  timeOfDay?: RoutineTimeOfDay;
   scheduleMode?: ExerciseScheduleMode;
   dailyStartDate?: string; // YYYY-MM-DD when scheduleMode === 'daily'
   routineVideoUrl?: string; // optional external HTTPS video URL for the whole routine
@@ -462,6 +492,7 @@ export interface DailyCheckIn {
 export interface ClinicalDataset {
   patients: Patient[];
   appointments: Appointment[];
+  routineTemplates: SavedRoutineTemplate[];
   exercises: Record<string, PrescribedExercise[]>;
   evolutions: Record<string, ClinicalEvolution[]>;
   evaluations: Record<string, ClinicalEvaluation[]>;

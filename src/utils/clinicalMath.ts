@@ -24,6 +24,8 @@ import type {
   Patient,
   PatientSex,
   PrescribedExercise,
+  RoutineTimeOfDay,
+  SavedRoutineExerciseItem,
   SelectableZoneId,
   WellnessScores,
   WorkoutLog,
@@ -679,6 +681,80 @@ export function sanitizeExerciseVideos(raw?: unknown): ExerciseVideoAttachment[]
  * transparently supporting both the multi-video `videos[]` array and legacy
  * single-video (`videoUrl` / `videoId`) fields.
  */
+export const ROUTINE_TIME_OF_DAY_OPTIONS: readonly RoutineTimeOfDay[] = [
+  'Mañana',
+  'Tarde',
+  'Noche',
+  'Libre',
+];
+
+export function normalizeRoutineTimeOfDay(raw?: unknown): RoutineTimeOfDay | undefined {
+  if (raw === 'Mañana' || raw === 'Tarde' || raw === 'Noche' || raw === 'Libre') {
+    return raw;
+  }
+  return undefined;
+}
+
+export function getRoutineTimeOfDayOrder(timeOfDay?: RoutineTimeOfDay): number {
+  switch (timeOfDay) {
+    case 'Mañana':
+      return 0;
+    case 'Tarde':
+      return 1;
+    case 'Noche':
+      return 2;
+    default:
+      return 3;
+  }
+}
+
+export function sanitizeSavedRoutineExercises(raw?: unknown): SavedRoutineExerciseItem[] {
+  if (!Array.isArray(raw)) return [];
+  const result: SavedRoutineExerciseItem[] = [];
+
+  for (let idx = 0; idx < raw.length && result.length < 30; idx += 1) {
+    const item = raw[idx];
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const title = typeof rec.title === 'string' ? rec.title.trim().slice(0, 120) : '';
+    if (title.length < 2) continue;
+
+    const category =
+      typeof rec.category === 'string' && rec.category.trim().length >= 2
+        ? rec.category.trim().slice(0, 60)
+        : 'Rehabilitación';
+    const setsRaw = Number(rec.sets);
+    const sets = Number.isFinite(setsRaw) ? Math.max(1, Math.min(20, Math.round(setsRaw))) : 3;
+    const reps =
+      typeof rec.reps === 'string' && rec.reps.trim().length > 0
+        ? rec.reps.trim().slice(0, 40)
+        : '10 reps';
+    const restRaw = Number(rec.restSeconds);
+    const restSeconds = Number.isFinite(restRaw)
+      ? Math.max(0, Math.min(600, Math.round(restRaw)))
+      : 45;
+    const load = typeof rec.load === 'string' ? rec.load.trim().slice(0, 80) : '';
+    const tips = typeof rec.tips === 'string' ? rec.tips.trim().slice(0, 600) : '';
+    const caution = typeof rec.caution === 'string' ? rec.caution.trim().slice(0, 300) : '';
+    const videos = sanitizeExerciseVideos(rec.videos);
+
+    const clean: SavedRoutineExerciseItem = {
+      title,
+      category,
+      sets,
+      reps,
+      restSeconds,
+      tips,
+    };
+    if (load) clean.load = load;
+    if (caution) clean.caution = caution;
+    if (videos.length > 0) clean.videos = videos;
+    result.push(clean);
+  }
+
+  return result;
+}
+
 export function getExerciseVideos(
   ex: Pick<PrescribedExercise, 'videos' | 'videoUrl' | 'videoId' | 'videoName'>,
 ): ExerciseVideoAttachment[] {
@@ -1244,6 +1320,7 @@ export interface ExerciseRoutineGroup {
   routineId: string | null;
   routineTitle: string;
   location: PrescribedExercise['location'];
+  timeOfDay?: RoutineTimeOfDay;
   scheduleMode: 'daily' | 'dates';
   dailyStartDate?: string;
   scheduledDates: string[];
@@ -1258,6 +1335,7 @@ export interface ExerciseRoutineGroup {
 /**
  * Groups prescribed exercises by routineId (preserving routineOrder) while keeping
  * standalone/legacy exercises cleanly represented as individual entries.
+ * Orders routines chronologically within the day: Mañana -> Tarde -> Noche -> Libre.
  */
 export function groupExercisesIntoRoutines(
   exercises: PrescribedExercise[],
@@ -1285,6 +1363,9 @@ export function groupExercisesIntoRoutines(
     ).sort();
     const isDaily = ordered.some((ex) => ex.scheduleMode === 'daily');
     const dailyStart = ordered.find((ex) => ex.dailyStartDate)?.dailyStartDate;
+    const timeOfDay = normalizeRoutineTimeOfDay(
+      ordered.find((ex) => ex.timeOfDay)?.timeOfDay,
+    );
     const routineVideoUrl = ordered.find((ex) => ex.routineVideoUrl)?.routineVideoUrl;
     const routineVideoId = ordered.find((ex) => ex.routineVideoId)?.routineVideoId;
     const routineVideoName = ordered.find((ex) => ex.routineVideoName)?.routineVideoName;
@@ -1297,6 +1378,7 @@ export function groupExercisesIntoRoutines(
       routineId,
       routineTitle: first.routineTitle?.trim() || `Rutina ${first.location}`,
       location: first.location,
+      timeOfDay,
       scheduleMode: isDaily ? 'daily' : 'dates',
       dailyStartDate: dailyStart,
       scheduledDates: allDates,
@@ -1315,6 +1397,7 @@ export function groupExercisesIntoRoutines(
       routineId: null,
       routineTitle: ex.routineTitle?.trim() || ex.title,
       location: ex.location,
+      timeOfDay: normalizeRoutineTimeOfDay(ex.timeOfDay),
       scheduleMode: ex.scheduleMode === 'daily' ? 'daily' : 'dates',
       dailyStartDate: ex.dailyStartDate,
       scheduledDates: sanitizeScheduledDates(ex.scheduledDates),
@@ -1327,7 +1410,16 @@ export function groupExercisesIntoRoutines(
     });
   }
 
-  return groups;
+  return groups
+    .map((group, index) => ({ group, index }))
+    .sort((a, b) => {
+      const orderDiff =
+        getRoutineTimeOfDayOrder(a.group.timeOfDay) -
+        getRoutineTimeOfDayOrder(b.group.timeOfDay);
+      if (orderDiff !== 0) return orderDiff;
+      return a.index - b.index;
+    })
+    .map((item) => item.group);
 }
 
 export const DEFAULT_PLAN_SESSIONS = 10;

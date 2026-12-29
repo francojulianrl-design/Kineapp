@@ -40,13 +40,16 @@ import {
   generateAccessCode,
   isKinesiologistEmail,
   normalizeEmailAddress,
+  normalizeRoutineTimeOfDay,
   resolveRoleForAuthenticatedEmail,
   sanitizeAffectedAreas,
   sanitizeExerciseVideos,
   sanitizeJumpProtocols,
+  sanitizeSavedRoutineExercises,
 } from '../utils/clinicalMath';
 import {
   clearAllJumpVideos,
+  cloneCloudJumpVideo,
   deleteAllCloudJumpVideosForPatient,
   deleteCloudJumpVideo,
   deleteJumpVideo,
@@ -66,9 +69,15 @@ import type {
   DailyCheckIn,
   DailyReminder,
   DataMode,
+  ExerciseLocation,
+  ExerciseScheduleMode,
+  ExerciseVideoAttachment,
   JumpAssessmentRecord,
   Patient,
   PrescribedExercise,
+  RoutineTimeOfDay,
+  SavedRoutineExerciseItem,
+  SavedRoutineTemplate,
   WellnessScores,
   WorkoutLog,
 } from '../types/clinical';
@@ -76,6 +85,7 @@ import type {
 const EMPTY_DATASET: ClinicalDataset = {
   patients: [],
   appointments: [],
+  routineTemplates: [],
   exercises: {},
   evolutions: {},
   evaluations: {},
@@ -252,6 +262,7 @@ interface ClinicalStoreContextValue {
   isLoadingCloud: boolean;
   patients: Patient[];
   appointments: Appointment[];
+  routineTemplates: SavedRoutineTemplate[];
   selectedPatientId: string | null;
   setSelectedPatientId: (id: string | null) => void;
   setRole: (role: AppRole) => void;
@@ -309,6 +320,11 @@ interface ClinicalStoreContextValue {
     patientId: string,
     data: Omit<ClinicalEvaluation, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
   ) => Promise<void>;
+  updateEvaluation: (
+    patientId: string,
+    evaluationId: string,
+    data: Omit<ClinicalEvaluation, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
+  ) => Promise<void>;
   addBodyComposition: (
     patientId: string,
     data: Omit<BodyCompositionRecord, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
@@ -337,6 +353,26 @@ interface ClinicalStoreContextValue {
     patch: Partial<Omit<Appointment, 'id' | 'kinesiologistId' | 'patientId' | 'createdAt' | 'updatedAt'>>,
   ) => Promise<void>;
   deleteAppointment: (appointmentId: string) => Promise<void>;
+  saveRoutineTemplate: (
+    data: Omit<SavedRoutineTemplate, 'id' | 'kinesiologistId' | 'createdAt' | 'updatedAt'>,
+  ) => Promise<SavedRoutineTemplate>;
+  deleteRoutineTemplate: (templateId: string) => Promise<void>;
+  sendRoutineToPatient: (
+    targetPatientId: string,
+    input: {
+      sourcePatientId?: string;
+      routineTitle: string;
+      location: ExerciseLocation;
+      timeOfDay?: RoutineTimeOfDay;
+      scheduleMode: ExerciseScheduleMode;
+      scheduledDates?: string[];
+      dailyStartDate?: string;
+      routineVideoUrl?: string;
+      routineVideoId?: string;
+      routineVideoName?: string;
+      exercises: SavedRoutineExerciseItem[];
+    },
+  ) => Promise<number>;
   upsertDailyCheckIn: (
     patientId: string,
     date: string,
@@ -599,6 +635,59 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     return unsubscribe;
   }, [mode, authReady, uid, linkedPatientId, normalizedUserEmail, isKinesiologistAccount]);
 
+  // Firestore live listener for kinesiologist's saved reusable routine templates
+  useEffect(() => {
+    if (mode !== 'cloud' || !authReady || !uid || !isKinesiologistAccount) {
+      setCloudData((prev) =>
+        prev.routineTemplates.length > 0 ? { ...prev, routineTemplates: [] } : prev,
+      );
+      return;
+    }
+
+    const q = query(
+      collection(db, 'routineTemplates'),
+      where('kinesiologistId', '==', uid),
+      limit(100),
+    );
+
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const list: SavedRoutineTemplate[] = snapshot.docs
+          .map((d) => {
+            const raw = d.data();
+            return {
+              id: d.id,
+              kinesiologistId: String(raw.kinesiologistId),
+              sourcePatientId: raw.sourcePatientId ? String(raw.sourcePatientId) : undefined,
+              title: String(raw.title ?? ''),
+              location: (raw.location as ExerciseLocation) ?? 'Casa',
+              timeOfDay: normalizeRoutineTimeOfDay(raw.timeOfDay),
+              scheduleMode:
+                raw.scheduleMode === 'daily' || raw.scheduleMode === 'dates'
+                  ? (raw.scheduleMode as ExerciseScheduleMode)
+                  : undefined,
+              routineVideoUrl: raw.routineVideoUrl ? String(raw.routineVideoUrl) : undefined,
+              routineVideoId: raw.routineVideoId ? String(raw.routineVideoId) : undefined,
+              routineVideoName: raw.routineVideoName ? String(raw.routineVideoName) : undefined,
+              exercises: sanitizeSavedRoutineExercises(raw.exercises),
+              createdAt: timestampToIso(raw.createdAt),
+              updatedAt: timestampToIso(raw.updatedAt),
+            };
+          })
+          .filter((tpl) => tpl.title.trim().length > 0 && tpl.exercises.length > 0)
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+        setCloudData((prev) => ({ ...prev, routineTemplates: list }));
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'routineTemplates');
+      },
+    );
+
+    return unsubscribe;
+  }, [mode, authReady, uid, isKinesiologistAccount]);
+
   // Firestore subcollection live listeners for the active selected patient
   useEffect(() => {
     if (mode !== 'cloud' || !authReady || !uid || !selectedPatientId) return;
@@ -643,6 +732,7 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         typeof r.routineOrder === 'number' && Number.isFinite(r.routineOrder)
           ? Number(r.routineOrder)
           : undefined,
+      timeOfDay: normalizeRoutineTimeOfDay(r.timeOfDay),
       scheduleMode:
         r.scheduleMode === 'daily' || r.scheduleMode === 'dates'
           ? r.scheduleMode
@@ -1419,6 +1509,10 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         ) {
           payload.routineOrder = Math.round(data.routineOrder);
         }
+        const cleanTimeOfDay = normalizeRoutineTimeOfDay(data.timeOfDay);
+        if (cleanTimeOfDay) {
+          payload.timeOfDay = cleanTimeOfDay;
+        }
         if (data.scheduleMode === 'daily' || data.scheduleMode === 'dates') {
           payload.scheduleMode = data.scheduleMode;
         }
@@ -1466,6 +1560,7 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       const deletableOptionalKeys = new Set([
         'routineId',
         'routineTitle',
+        'timeOfDay',
         'dailyStartDate',
         'routineVideoUrl',
         'routineVideoId',
@@ -1509,16 +1604,22 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       const path = `patients/${patientId}/exercises/${exerciseId}`;
       try {
         await deleteDoc(doc(db, `patients/${patientId}/exercises`, exerciseId));
-        // Clean up any cloud/local MP4 videos that are no longer referenced by any remaining exercise
+        // Clean up any cloud/local MP4 videos that are no longer referenced by any remaining exercise or saved template
         const maybeCleanupVideo = async (vid?: string) => {
           if (!vid) return;
-          const stillUsed = others.some(
+          const stillUsedInExercises = others.some(
             (o) =>
               o.videoId === vid ||
               o.routineVideoId === vid ||
               (o.videos ?? []).some((v) => v.videoId === vid),
           );
-          if (!stillUsed) {
+          const stillUsedInTemplates = cloudData.routineTemplates.some(
+            (tpl) =>
+              tpl.sourcePatientId === patientId &&
+              (tpl.routineVideoId === vid ||
+                tpl.exercises.some((item) => (item.videos ?? []).some((v) => v.videoId === vid))),
+          );
+          if (!stillUsedInExercises && !stillUsedInTemplates) {
             await deleteJumpVideo(vid);
             await deleteCloudJumpVideo(patientId, vid);
           }
@@ -1538,7 +1639,7 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         handleFirestoreError(error, OperationType.DELETE, path);
       }
     },
-    [cloudData.exercises],
+    [cloudData.exercises, cloudData.routineTemplates],
   );
 
   const addEvolution = useCallback(
@@ -1655,18 +1756,8 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     }
   }, []);
 
-  const addEvaluation = useCallback(
-    async (
-      patientId: string,
-      data: Omit<ClinicalEvaluation, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
-    ) => {
-      if (!user || user.isAnonymous) {
-        throw new Error('Tu sesión de kinesiólogo no está activa. Vuelve a iniciar sesión e intenta guardar nuevamente.');
-      }
-      const id = createId('eval');
-      const kineId = user.uid;
-      const path = `patients/${patientId}/evaluations/${id}`;
-
+  const buildSanitizedEvaluationSections = useCallback(
+    (data: Omit<ClinicalEvaluation, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>) => {
       const clipOpt = (v: string | undefined, max: number): string | undefined => {
         if (!v) return undefined;
         const trimmed = v.trim();
@@ -1734,12 +1825,32 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
           }
         : undefined;
 
+      return {
+        anamnesis: stripUndefinedEntries(boundedAnamnesis),
+        painAssessment: stripUndefinedEntries(boundedPain),
+        physicalExam: stripUndefinedEntries(boundedPhysical),
+        neuroMsk: stripUndefinedEntries(boundedNeuro),
+        bodyComposition: stripUndefinedEntries(boundedBodyComp),
+      };
+    },
+    [],
+  );
+
+  const addEvaluation = useCallback(
+    async (
+      patientId: string,
+      data: Omit<ClinicalEvaluation, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
+    ) => {
+      if (!user || user.isAnonymous) {
+        throw new Error('Tu sesión de kinesiólogo no está activa. Vuelve a iniciar sesión e intenta guardar nuevamente.');
+      }
+      const id = createId('eval');
+      const kineId = user.uid;
+      const path = `patients/${patientId}/evaluations/${id}`;
+
       try {
-        const anamnesis = stripUndefinedEntries(boundedAnamnesis);
-        const painAssessment = stripUndefinedEntries(boundedPain);
-        const physicalExam = stripUndefinedEntries(boundedPhysical);
-        const neuroMsk = stripUndefinedEntries(boundedNeuro);
-        const bodyComposition = stripUndefinedEntries(boundedBodyComp);
+        const { anamnesis, painAssessment, physicalExam, neuroMsk, bodyComposition } =
+          buildSanitizedEvaluationSections(data);
         const payload: Record<string, unknown> = {
           patientId,
           kinesiologistId: kineId,
@@ -1794,7 +1905,97 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         }
       }
     },
-    [user],
+    [user, buildSanitizedEvaluationSections],
+  );
+
+  const updateEvaluation = useCallback(
+    async (
+      patientId: string,
+      evaluationId: string,
+      data: Omit<ClinicalEvaluation, 'id' | 'patientId' | 'kinesiologistId' | 'createdAt'>,
+    ) => {
+      if (!user || user.isAnonymous) {
+        throw new Error('Tu sesión de kinesiólogo no está activa. Vuelve a iniciar sesión e intenta guardar nuevamente.');
+      }
+      const path = `patients/${patientId}/evaluations/${evaluationId}`;
+      const existingEvals = cloudData.evaluations[patientId] ?? [];
+      const existingEval = existingEvals.find((e) => e.id === evaluationId);
+
+      try {
+        const { anamnesis, painAssessment, physicalExam, neuroMsk, bodyComposition } =
+          buildSanitizedEvaluationSections(data);
+        const updatePayload: Record<string, unknown> = {
+          date: data.date,
+          type: data.type,
+          painRestEva: Number(data.painRestEva),
+          painMovementEva: Number(data.painMovementEva),
+          romDegrees: Number(data.romDegrees),
+          romJointLabel: data.romJointLabel.trim().slice(0, 100),
+          strengthDaniels: Number(data.strengthDaniels),
+          functionalTestName: data.functionalTestName.trim().slice(0, 140),
+          functionalScore: Number(data.functionalScore),
+          clinicalSummary: data.clinicalSummary.trim().slice(0, 1500),
+          anamnesis: anamnesis ?? deleteField(),
+          painAssessment: painAssessment ?? deleteField(),
+          physicalExam: physicalExam ?? deleteField(),
+          neuroMsk: neuroMsk ?? deleteField(),
+          bodyComposition: bodyComposition ?? deleteField(),
+        };
+        await updateDoc(doc(db, `patients/${patientId}/evaluations`, evaluationId), updatePayload);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+        throw error;
+      }
+
+      // Sync patient dossier when editing the latest evaluation, or when filling missing weight/height
+      const otherEvals = existingEvals.filter((e) => e.id !== evaluationId);
+      const latestOther = [...otherEvals].sort(
+        (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt),
+      )[0];
+      const isLatestEvaluation =
+        !latestOther ||
+        data.date > latestOther.date ||
+        (data.date === latestOther.date &&
+          (existingEval?.createdAt ?? '') >= latestOther.createdAt);
+
+      const currentPatient = cloudData.patients.find((p) => p.id === patientId);
+      const bcWeight = data.bodyComposition?.weightKg;
+      const bcHeight = data.bodyComposition?.heightCm;
+      const hasWeight = typeof bcWeight === 'number' && Number.isFinite(bcWeight);
+      const hasHeight = typeof bcHeight === 'number' && Number.isFinite(bcHeight);
+
+      const patientSyncPatch: Record<string, unknown> = {};
+      if (hasWeight && (isLatestEvaluation || currentPatient?.weightKg === undefined)) {
+        patientSyncPatch.weightKg = bcWeight;
+      }
+      if (hasHeight && (isLatestEvaluation || currentPatient?.heightCm === undefined)) {
+        patientSyncPatch.heightCm = bcHeight;
+      }
+      if (isLatestEvaluation) {
+        const diagnosisSync = buildPatientDiagnosisSyncPatch({
+          anamnesis: data.anamnesis,
+          clinicalSummary: data.clinicalSummary,
+        });
+        if (diagnosisSync.medicalDiagnosis !== undefined) {
+          patientSyncPatch.medicalDiagnosis = diagnosisSync.medicalDiagnosis;
+        }
+        if (diagnosisSync.diagnosis !== undefined) {
+          patientSyncPatch.diagnosis = diagnosisSync.diagnosis;
+        }
+      }
+
+      if (Object.keys(patientSyncPatch).length > 0) {
+        try {
+          await updateDoc(doc(db, 'patients', patientId), {
+            ...patientSyncPatch,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (syncError) {
+          console.error('Patient dossier sync after evaluation update failed:', syncError);
+        }
+      }
+    },
+    [user, cloudData.evaluations, cloudData.patients, buildSanitizedEvaluationSections],
   );
 
   const addBodyComposition = useCallback(
@@ -2146,6 +2347,221 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     }
   }, []);
 
+  const saveRoutineTemplate = useCallback(
+    async (
+      data: Omit<SavedRoutineTemplate, 'id' | 'kinesiologistId' | 'createdAt' | 'updatedAt'>,
+    ): Promise<SavedRoutineTemplate> => {
+      if (!user || user.isAnonymous || !isKinesiologistAccount) {
+        throw new Error('Solo el kinesiólogo puede guardar rutinas en la biblioteca.');
+      }
+      const cleanTitle = data.title.trim().slice(0, 120);
+      if (cleanTitle.length < 2) {
+        throw new Error('Ingresa un nombre válido para la rutina (mínimo 2 caracteres).');
+      }
+      const cleanExercises = sanitizeSavedRoutineExercises(data.exercises);
+      if (cleanExercises.length === 0) {
+        throw new Error('La rutina debe contener al menos 1 ejercicio válido.');
+      }
+
+      const id = createId('rtpl');
+      const nowIso = new Date().toISOString();
+      const kineId = user.uid;
+
+      const cleanHttps = (raw?: string): string | undefined => {
+        const trimmed = (raw ?? '').trim().slice(0, 500);
+        return trimmed && /^https:\/\/.+$/.test(trimmed) ? trimmed : undefined;
+      };
+      const cleanId = (raw?: string): string | undefined => {
+        const trimmed = (raw ?? '').trim().slice(0, 128);
+        return trimmed && /^[a-zA-Z0-9_-]+$/.test(trimmed) ? trimmed : undefined;
+      };
+
+      const sourcePatientId = cleanId(data.sourcePatientId);
+      const timeOfDay = normalizeRoutineTimeOfDay(data.timeOfDay);
+      const routineVideoUrl = cleanHttps(data.routineVideoUrl);
+      const routineVideoId = cleanId(data.routineVideoId);
+      const routineVideoName = (data.routineVideoName ?? '').trim().slice(0, 140) || undefined;
+
+      const payload: Record<string, unknown> = {
+        kinesiologistId: kineId,
+        title: cleanTitle,
+        location: data.location,
+        exercises: cleanExercises,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (sourcePatientId) payload.sourcePatientId = sourcePatientId;
+      if (timeOfDay) payload.timeOfDay = timeOfDay;
+      if (data.scheduleMode === 'daily' || data.scheduleMode === 'dates') {
+        payload.scheduleMode = data.scheduleMode;
+      }
+      if (routineVideoUrl) payload.routineVideoUrl = routineVideoUrl;
+      if (routineVideoId) payload.routineVideoId = routineVideoId;
+      if (routineVideoName) payload.routineVideoName = routineVideoName;
+
+      const path = `routineTemplates/${id}`;
+      try {
+        await setDoc(doc(db, 'routineTemplates', id), payload);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
+        throw error;
+      }
+
+      return {
+        id,
+        kinesiologistId: kineId,
+        sourcePatientId,
+        title: cleanTitle,
+        location: data.location,
+        timeOfDay,
+        scheduleMode: data.scheduleMode,
+        routineVideoUrl,
+        routineVideoId,
+        routineVideoName,
+        exercises: cleanExercises,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+    },
+    [user, isKinesiologistAccount],
+  );
+
+  const deleteRoutineTemplate = useCallback(async (templateId: string) => {
+    const path = `routineTemplates/${templateId}`;
+    try {
+      await deleteDoc(doc(db, 'routineTemplates', templateId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }, []);
+
+  const sendRoutineToPatient = useCallback(
+    async (
+      targetPatientId: string,
+      input: {
+        sourcePatientId?: string;
+        routineTitle: string;
+        location: ExerciseLocation;
+        timeOfDay?: RoutineTimeOfDay;
+        scheduleMode: ExerciseScheduleMode;
+        scheduledDates?: string[];
+        dailyStartDate?: string;
+        routineVideoUrl?: string;
+        routineVideoId?: string;
+        routineVideoName?: string;
+        exercises: SavedRoutineExerciseItem[];
+      },
+    ): Promise<number> => {
+      if (!user || user.isAnonymous || !isKinesiologistAccount) {
+        throw new Error('Solo el kinesiólogo puede enviar rutinas a pacientes.');
+      }
+
+      const cleanExercises = sanitizeSavedRoutineExercises(input.exercises);
+      if (cleanExercises.length === 0) {
+        throw new Error('La rutina no tiene ejercicios válidos para enviar.');
+      }
+
+      const cleanDates =
+        input.scheduleMode === 'dates'
+          ? Array.from(new Set((input.scheduledDates ?? []).map((d) => d.trim()).filter(Boolean))).sort()
+          : [];
+      if (input.scheduleMode === 'dates' && cleanDates.length === 0) {
+        throw new Error('Selecciona al menos un día para enviar esta rutina.');
+      }
+
+      // Clone cloud MP4 videos when assigning across different patients (deduplicated per sourceVideoId)
+      const clonedVideoMap = new Map<string, { videoId: string; videoName: string }>();
+      const resolveVideoId = async (
+        vid?: string,
+        fallbackName?: string,
+      ): Promise<{ videoId: string; videoName: string } | null> => {
+        if (!vid) return null;
+        if (clonedVideoMap.has(vid)) {
+          return clonedVideoMap.get(vid) ?? null;
+        }
+        const resolved = await cloneCloudJumpVideo(
+          input.sourcePatientId,
+          targetPatientId,
+          vid,
+          fallbackName,
+        );
+        if (resolved) {
+          clonedVideoMap.set(vid, resolved);
+        }
+        return resolved;
+      };
+
+      const resolvedRoutineMp4 = await resolveVideoId(
+        input.routineVideoId,
+        input.routineVideoName,
+      );
+
+      const newRoutineId = createId('rut');
+      const frequencyLabel =
+        input.scheduleMode === 'daily'
+          ? 'Todos los días (rutina diaria)'
+          : cleanDates.length === 1
+            ? '1 día programado'
+            : `${cleanDates.length} días programados`;
+
+      let createdCount = 0;
+      for (let idx = 0; idx < cleanExercises.length; idx += 1) {
+        const ex = cleanExercises[idx];
+        const clonedVideos: ExerciseVideoAttachment[] = [];
+
+        for (const v of ex.videos ?? []) {
+          if (v.videoId) {
+            const cloned = await resolveVideoId(v.videoId, v.videoName);
+            if (cloned) {
+              clonedVideos.push({
+                id: v.id,
+                ...(v.label ? { label: v.label } : {}),
+                videoId: cloned.videoId,
+                videoName: cloned.videoName,
+              });
+            }
+          } else if (v.videoUrl) {
+            clonedVideos.push(v);
+          }
+        }
+
+        const primaryVideo = clonedVideos[0];
+        await addExercise(targetPatientId, {
+          routineId: newRoutineId,
+          routineTitle: input.routineTitle.trim().slice(0, 120),
+          routineOrder: idx,
+          timeOfDay: normalizeRoutineTimeOfDay(input.timeOfDay),
+          scheduleMode: input.scheduleMode,
+          dailyStartDate:
+            input.scheduleMode === 'daily' ? input.dailyStartDate : undefined,
+          routineVideoUrl: input.routineVideoUrl,
+          routineVideoId: resolvedRoutineMp4?.videoId,
+          routineVideoName: resolvedRoutineMp4?.videoName ?? input.routineVideoName,
+          title: ex.title,
+          location: input.location,
+          category: ex.category,
+          sets: ex.sets,
+          reps: ex.reps,
+          restSeconds: ex.restSeconds,
+          load: ex.load,
+          frequency: frequencyLabel,
+          tips: ex.tips,
+          caution: ex.caution,
+          videos: clonedVideos.length > 0 ? clonedVideos : undefined,
+          videoUrl: primaryVideo?.videoUrl,
+          videoId: primaryVideo?.videoId,
+          videoName: primaryVideo?.videoName,
+          scheduledDates: input.scheduleMode === 'dates' ? cleanDates : undefined,
+          active: true,
+        });
+        createdCount += 1;
+      }
+
+      return createdCount;
+    },
+    [user, isKinesiologistAccount, addExercise],
+  );
+
   const upsertDailyCheckIn = useCallback(
     async (
       patientId: string,
@@ -2279,6 +2695,7 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     isLoadingCloud,
     patients: cloudData.patients,
     appointments: cloudData.appointments,
+    routineTemplates: cloudData.routineTemplates,
     selectedPatientId,
     setSelectedPatientId,
     setRole: handleSetRole,
@@ -2314,6 +2731,7 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     updateEvolution,
     deleteEvolution,
     addEvaluation,
+    updateEvaluation,
     addBodyComposition,
     deleteBodyComposition,
     addJumpAssessment,
@@ -2325,6 +2743,9 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
     addAppointment,
     updateAppointment,
     deleteAppointment,
+    saveRoutineTemplate,
+    deleteRoutineTemplate,
+    sendRoutineToPatient,
     upsertDailyCheckIn,
   };
 

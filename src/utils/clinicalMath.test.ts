@@ -37,6 +37,7 @@ import {
   getClinicalAlerts,
   getExerciseVideos,
   getNextPatientAppointment,
+  getRoutineTimeOfDayOrder,
   getUpcomingPatientAppointments,
   groupExercisesIntoRoutines,
   inferPatientSex,
@@ -44,12 +45,14 @@ import {
   isKinesiologistEmail,
   isValidHttpsVideoUrl,
   normalizeEmailAddress,
+  normalizeRoutineTimeOfDay,
   resolveEffectivePatientWeightKg,
   resolvePatientTreatmentZones,
   resolveRoleForAuthenticatedEmail,
   resolveSyncedPatientDiagnoses,
   sanitizeAffectedAreas,
   sanitizeExerciseVideos,
+  sanitizeSavedRoutineExercises,
   sanitizeScheduledDates,
   toggleExerciseScheduledDate,
   toggleTreatmentZone,
@@ -1702,3 +1705,96 @@ test('multi-video exercises sanitize, fall back to legacy single video, validate
   const groups = groupExercisesIntoRoutines([exWithVideosOnly]);
   assert.equal(groups[0].hasAnyVideo, true);
 });
+
+test('groupExercisesIntoRoutines orders routines chronologically by timeOfDay and sanitizes saved templates', () => {
+  assert.equal(normalizeRoutineTimeOfDay('Mañana'), 'Mañana');
+  assert.equal(normalizeRoutineTimeOfDay('Tarde'), 'Tarde');
+  assert.equal(normalizeRoutineTimeOfDay('Noche'), 'Noche');
+  assert.equal(normalizeRoutineTimeOfDay('Libre'), 'Libre');
+  assert.equal(normalizeRoutineTimeOfDay('invalid'), undefined);
+  assert.ok(getRoutineTimeOfDayOrder('Mañana') < getRoutineTimeOfDayOrder('Tarde'));
+  assert.ok(getRoutineTimeOfDayOrder('Tarde') < getRoutineTimeOfDayOrder('Noche'));
+  assert.ok(getRoutineTimeOfDayOrder('Noche') < getRoutineTimeOfDayOrder('Libre'));
+  assert.equal(getRoutineTimeOfDayOrder(undefined), getRoutineTimeOfDayOrder('Libre'));
+
+  const nightEx: PrescribedExercise = {
+    ...sampleExercises[0],
+    id: 'ex-night',
+    routineId: 'rut-night',
+    routineTitle: 'Movilidad nocturna',
+    timeOfDay: 'Noche',
+  };
+  const morningEx: PrescribedExercise = {
+    ...sampleExercises[0],
+    id: 'ex-morning',
+    routineId: 'rut-morning',
+    routineTitle: 'Activación matinal',
+    timeOfDay: 'Mañana',
+  };
+  const freeEx: PrescribedExercise = {
+    ...sampleExercises[0],
+    id: 'ex-free',
+    routineId: 'rut-free',
+    routineTitle: 'Rutina libre',
+    timeOfDay: undefined,
+  };
+  const afternoonEx: PrescribedExercise = {
+    ...sampleExercises[0],
+    id: 'ex-afternoon',
+    routineId: 'rut-afternoon',
+    routineTitle: 'Fuerza tarde',
+    timeOfDay: 'Tarde',
+  };
+
+  const ordered = groupExercisesIntoRoutines([nightEx, freeEx, afternoonEx, morningEx]);
+  assert.deepEqual(
+    ordered.map((g) => g.routineTitle),
+    ['Activación matinal', 'Fuerza tarde', 'Movilidad nocturna', 'Rutina libre'],
+  );
+  assert.deepEqual(
+    ordered.map((g) => g.timeOfDay),
+    ['Mañana', 'Tarde', 'Noche', undefined],
+  );
+
+  // sanitizeSavedRoutineExercises drops short titles, clamps dosage, cleans videos, caps at 30
+  const sanitized = sanitizeSavedRoutineExercises([
+    {
+      title: 'A',
+      category: 'Rodilla',
+      sets: 3,
+      reps: '10',
+      restSeconds: 45,
+      tips: '',
+    },
+    {
+      title: '  Puente glúteo unilateral  ',
+      category: 'Cadera',
+      sets: 99,
+      reps: '12 por lado',
+      restSeconds: 999,
+      tips: 'Mantener pelvis nivelada',
+      videos: [
+        { id: 'v1', label: 'Vista frontal', videoUrl: 'https://youtu.be/abc123' },
+        { id: 'v2', label: 'Mala URL', videoUrl: 'http://insecure.test/bad.mp4' },
+      ],
+    },
+  ]);
+
+  assert.equal(sanitized.length, 1);
+  assert.equal(sanitized[0].title, 'Puente glúteo unilateral');
+  assert.equal(sanitized[0].sets, 20);
+  assert.equal(sanitized[0].restSeconds, 600);
+  assert.equal(sanitized[0].videos?.length, 1);
+  assert.equal(sanitized[0].videos?.[0]?.videoUrl, 'https://youtu.be/abc123');
+
+  const thirtyFive = Array.from({ length: 35 }, (_, i) => ({
+    title: `Ejercicio ${i + 1}`,
+    category: 'Rodilla',
+    sets: 3,
+    reps: '10',
+    restSeconds: 45,
+    tips: '',
+  }));
+  assert.equal(sanitizeSavedRoutineExercises(thirtyFive).length, 30);
+});
+

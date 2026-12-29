@@ -16,6 +16,10 @@ import {
 import { useClinicalStore } from '../../context/ClinicalStoreContext';
 import { BrandLogo } from '../BrandLogo';
 import { ExerciseVideoList, ExerciseVideoPlayer } from '../shared/ExerciseVideoPlayer';
+import {
+  RoutineTimeOfDayBadge,
+  RoutineTimeOfDayIcon,
+} from '../shared/RoutineTimeOfDayBadge';
 import { DailyReadinessPanel } from './DailyReadinessPanel';
 import type { Patient, PrescribedExercise, WorkoutLocation } from '../../types/clinical';
 import { useTodayIso } from '../../utils/useTodayIso';
@@ -31,6 +35,7 @@ import {
   getExerciseVideos,
   groupExercisesIntoRoutines,
   validateWorkoutLogInput,
+  type ExerciseRoutineGroup,
 } from '../../utils/clinicalMath';
 
 interface PatientRoutineViewProps {
@@ -47,6 +52,40 @@ function locationChipClasses(location: PrescribedExercise['location']): string {
     return 'bg-slate-100 border-slate-300 text-[#18181B]';
   }
   return 'bg-sky-50 border-sky-200 text-sky-800';
+}
+
+function getRoutineCardHeader(
+  group: ExerciseRoutineGroup,
+  isSelectedToday: boolean,
+): { primaryTitle: string; subtitleName: string | null; shortTabLabel: string } {
+  const rawTitle = group.routineTitle.trim();
+  const momentMap: Record<'Mañana' | 'Tarde' | 'Noche', string> = {
+    Mañana: 'Entrenamiento de mañana',
+    Tarde: 'Entrenamiento de tarde',
+    Noche: 'Entrenamiento de noche',
+  };
+
+  if (group.timeOfDay && group.timeOfDay !== 'Libre') {
+    const momentHeading = momentMap[group.timeOfDay];
+    const normalizedRaw = rawTitle.toLowerCase();
+    const isGeneric =
+      !rawTitle ||
+      normalizedRaw === `rutina ${group.location.toLowerCase()}` ||
+      normalizedRaw === momentHeading.toLowerCase() ||
+      normalizedRaw === `rutina de ${group.timeOfDay.toLowerCase()}`;
+    return {
+      primaryTitle: momentHeading,
+      subtitleName: isGeneric ? null : rawTitle,
+      shortTabLabel: group.timeOfDay,
+    };
+  }
+
+  const fallback = isSelectedToday ? 'Entrenamiento de hoy' : 'Entrenamiento del día';
+  return {
+    primaryTitle: rawTitle || fallback,
+    subtitleName: null,
+    shortTabLabel: rawTitle || fallback,
+  };
 }
 
 export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
@@ -145,10 +184,6 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
     () => groupExercisesIntoRoutines(selectedDayExercises),
     [selectedDayExercises],
   );
-  const selectedDayHasVideo = useMemo(
-    () => selectedDayRoutines.some((g) => g.hasAnyVideo),
-    [selectedDayRoutines],
-  );
   const selectedDayLogs = logsByDate.get(selectedDateIso) ?? [];
   const selectedDayCompletedIds = useMemo(
     () => new Set(selectedDayLogs.map((l) => l.exerciseId)),
@@ -159,10 +194,14 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
     return selectedDayLogs.filter((l) => !scheduledIds.has(l.exerciseId));
   }, [selectedDayExercises, selectedDayLogs]);
 
-  // Day workout modal state (unified view of all exercises for the selected day)
-  const [isDayWorkoutOpen, setIsDayWorkoutOpen] = useState(false);
+  // Routine workout modal state (scoped to the specific routine card clicked by the patient)
+  const [activeRoutineKey, setActiveRoutineKey] = useState<string | null>(null);
+  const activeRoutine = useMemo(
+    () => (activeRoutineKey ? selectedDayRoutines.find((g) => g.key === activeRoutineKey) ?? null : null),
+    [selectedDayRoutines, activeRoutineKey],
+  );
 
-  // Inline post-workout check-in state (inside the Day Workout Modal)
+  // Inline post-workout check-in state (inside the Routine Workout Modal)
   const [checkingExercise, setCheckingExercise] = useState<PrescribedExercise | null>(null);
   const [logTargetDate, setLogTargetDate] = useState<string>(todayIso);
   const [logLocation, setLogLocation] = useState<WorkoutLocation>('Casa');
@@ -174,26 +213,26 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
   const [justLoggedBanner, setJustLoggedBanner] = useState<string | null>(null);
 
   useEffect(() => {
-    setIsDayWorkoutOpen(false);
+    setActiveRoutineKey(null);
     setCheckingExercise(null);
     setLogError(null);
   }, [patient.id, selectedDateIso]);
 
   useEffect(() => {
-    if (!isDayWorkoutOpen) return;
+    if (!activeRoutine) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (checkingExercise) {
           setCheckingExercise(null);
           setLogError(null);
         } else {
-          setIsDayWorkoutOpen(false);
+          setActiveRoutineKey(null);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isDayWorkoutOpen, checkingExercise]);
+  }, [activeRoutine, checkingExercise]);
 
   const openCheckIn = (ex: PrescribedExercise, targetDateIso: string = todayIso) => {
     if (checkingExercise?.id === ex.id) {
@@ -254,20 +293,21 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
 
   const painSev = describeEvaSeverity(logPain);
   const isSelectedToday = selectedDateIso === todayIso;
-  const completedScheduledCount = useMemo(
-    () => selectedDayExercises.filter((ex) => selectedDayCompletedIds.has(ex.id)).length,
-    [selectedDayExercises, selectedDayCompletedIds],
+  const activeRoutineCompletedCount = useMemo(
+    () =>
+      activeRoutine
+        ? activeRoutine.exercises.filter((ex) => selectedDayCompletedIds.has(ex.id)).length
+        : 0,
+    [activeRoutine, selectedDayCompletedIds],
   );
-  const allDayCompleted =
-    selectedDayExercises.length > 0 && completedScheduledCount === selectedDayExercises.length;
-  const dayCompletionPct =
-    selectedDayExercises.length > 0
-      ? Math.round((completedScheduledCount / selectedDayExercises.length) * 100)
+  const activeRoutineAllCompleted =
+    activeRoutine !== null &&
+    activeRoutine.exercises.length > 0 &&
+    activeRoutineCompletedCount === activeRoutine.exercises.length;
+  const activeRoutinePct =
+    activeRoutine && activeRoutine.exercises.length > 0
+      ? Math.round((activeRoutineCompletedCount / activeRoutine.exercises.length) * 100)
       : 0;
-  const dayUniqueLocations = useMemo(
-    () => Array.from(new Set(selectedDayExercises.map((ex) => ex.location))),
-    [selectedDayExercises],
-  );
 
   return (
     <div className="space-y-6">
@@ -483,8 +523,14 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
                             <div
                               key={grp.key}
                               className={`px-1.5 py-0.5 rounded-md border text-[10px] font-medium truncate flex items-center gap-1 ${locationChipClasses(grp.location)}`}
-                              title={`${grp.routineTitle} (${grp.location})`}
+                              title={`${grp.timeOfDay && grp.timeOfDay !== 'Libre' ? `[${grp.timeOfDay}] ` : ''}${grp.routineTitle} (${grp.location})`}
                             >
+                              {grp.timeOfDay && grp.timeOfDay !== 'Libre' && (
+                                <RoutineTimeOfDayIcon
+                                  timeOfDay={grp.timeOfDay}
+                                  className="w-2.5 h-2.5 shrink-0 opacity-85"
+                                />
+                              )}
                               {grp.scheduleMode === 'daily' && (
                                 <Repeat className="w-2.5 h-2.5 shrink-0 opacity-80" />
                               )}
@@ -548,6 +594,9 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
             </div>
             {selectedDayExercises.length > 0 && (
               <span className="text-xs font-medium text-[#0F766E] tabular-nums">
+                {selectedDayRoutines.length > 1
+                  ? `${selectedDayRoutines.length} rutinas · `
+                  : ''}
                 {selectedDayExercises.length}{' '}
                 {selectedDayExercises.length === 1
                   ? 'ejercicio agendado'
@@ -594,86 +643,133 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
             ) : null
           ) : (
             <div className="space-y-3">
-              {selectedDayExercises.length > 0 && (
-                <div
-                  data-testid="day-workout-summary-card"
-                  className={`rounded-xl bg-white border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                    allDayCompleted ? 'border-emerald-300 bg-emerald-50/20' : 'border-slate-200'
-                  }`}
-                >
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
-                      <span className="font-semibold text-[#18181B]">
-                        {dayUniqueLocations.join(' · ')}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums font-semibold text-[#0F766E]">
-                        {completedScheduledCount} de {selectedDayExercises.length}{' '}
-                        {selectedDayExercises.length === 1 ? 'completado' : 'completados'}
-                      </span>
-                      {selectedDayHasVideo && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-1 font-semibold text-[#0F766E]">
-                            <Video className="w-3 h-3" />
-                            Con video
-                          </span>
-                        </>
-                      )}
-                      {allDayCompleted && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-1 font-semibold text-[#15803D]">
-                            <BrandLogo variant="light" size="xs" showWordmark={false} />
-                            Jornada lista
-                          </span>
-                        </>
-                      )}
-                    </div>
+              {selectedDayRoutines.map((group) => {
+                const header = getRoutineCardHeader(group, isSelectedToday);
+                const groupTotal = group.exercises.length;
+                const groupCompleted = group.exercises.filter((ex) =>
+                  selectedDayCompletedIds.has(ex.id),
+                ).length;
+                const groupAllCompleted = groupTotal > 0 && groupCompleted === groupTotal;
+                const groupPct =
+                  groupTotal > 0 ? Math.round((groupCompleted / groupTotal) * 100) : 0;
 
-                    <div>
-                      <p className="font-display text-sm sm:text-base font-bold text-[#18181B]">
-                        {selectedDayRoutines.length === 1 && selectedDayRoutines[0].routineId
-                          ? selectedDayRoutines[0].routineTitle
-                          : isSelectedToday
-                            ? 'Entrenamiento de hoy'
-                            : 'Entrenamiento del día'}
-                      </p>
-                      <p className="text-xs text-slate-500 line-clamp-1 mt-0.5">
-                        {selectedDayExercises.map((ex) => ex.title).join(' · ')}
-                      </p>
-                    </div>
+                const accentBorderClass = groupAllCompleted
+                  ? 'border-emerald-300 bg-emerald-50/20'
+                  : group.timeOfDay === 'Mañana'
+                    ? 'border-amber-200/90'
+                    : group.timeOfDay === 'Tarde'
+                      ? 'border-sky-200/90'
+                      : group.timeOfDay === 'Noche'
+                        ? 'border-indigo-200/90'
+                        : 'border-slate-200';
 
-                    <div className="w-full max-w-xs h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          allDayCompleted ? 'bg-emerald-600' : 'bg-[#0F766E]'
-                        }`}
-                        style={{ width: `${dayCompletionPct}%` }}
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    data-testid="open-day-workout-btn"
-                    onClick={() => setIsDayWorkoutOpen(true)}
-                    className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] rounded-xl text-xs sm:text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      allDayCompleted
-                        ? 'bg-white border border-emerald-600 text-[#15803D] hover:bg-emerald-50'
-                        : 'bg-[#0F766E] text-white hover:bg-[#115E59]'
-                    }`}
+                return (
+                  <div
+                    key={group.key}
+                    data-testid="day-workout-summary-card"
+                    data-routine-key={group.key}
+                    className={`rounded-xl bg-white border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${accentBorderClass}`}
                   >
-                    <BrandLogo
-                      variant={allDayCompleted ? 'light' : 'dark'}
-                      size="btn"
-                      showWordmark={false}
-                    />
-                    {isSelectedToday ? 'Ver entrenamiento de hoy' : 'Ver entrenamiento del día'}
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                        <RoutineTimeOfDayBadge timeOfDay={group.timeOfDay} compact />
+                        <span className="inline-flex items-center gap-1 font-semibold text-[#18181B]">
+                          {group.location === 'Casa' ? (
+                            <Home className="w-3 h-3 text-[#0F766E]" />
+                          ) : (
+                            <Dumbbell className="w-3 h-3 text-[#0F766E]" />
+                          )}
+                          {group.location}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums font-semibold text-[#0F766E]">
+                          {groupTotal} {groupTotal === 1 ? 'ejercicio' : 'ejercicios'}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums text-slate-600">
+                          {groupCompleted}/{groupTotal}{' '}
+                          {groupTotal === 1 ? 'completado' : 'completados'}
+                        </span>
+                        {group.scheduleMode === 'daily' && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1 font-medium text-[#15803D]">
+                              <Repeat className="w-3 h-3" />
+                              Diaria
+                            </span>
+                          </>
+                        )}
+                        {group.hasAnyVideo && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1 font-semibold text-[#0F766E]">
+                              <Video className="w-3 h-3" />
+                              Con video
+                            </span>
+                          </>
+                        )}
+                        {groupAllCompleted && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1 font-semibold text-[#15803D]">
+                              <BrandLogo variant="light" size="xs" showWordmark={false} />
+                              Rutina lista
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      <div>
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                          <p className="font-display text-sm sm:text-base font-bold text-[#18181B]">
+                            {header.primaryTitle}
+                          </p>
+                          {header.subtitleName && (
+                            <span className="text-xs sm:text-sm font-medium text-slate-600">
+                              · {header.subtitleName}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 line-clamp-1 mt-0.5">
+                          {group.exercises.map((ex) => ex.title).join(' · ')}
+                        </p>
+                      </div>
+
+                      <div className="w-full max-w-xs h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            groupAllCompleted ? 'bg-emerald-600' : 'bg-[#0F766E]'
+                          }`}
+                          style={{ width: `${groupPct}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="open-day-workout-btn"
+                      onClick={() => {
+                        setCheckingExercise(null);
+                        setLogError(null);
+                        setActiveRoutineKey(group.key);
+                      }}
+                      className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] rounded-xl text-xs sm:text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        groupAllCompleted
+                          ? 'bg-white border border-emerald-600 text-[#15803D] hover:bg-emerald-50'
+                          : 'bg-[#0F766E] text-white hover:bg-[#115E59]'
+                      }`}
+                    >
+                      <BrandLogo
+                        variant={groupAllCompleted ? 'light' : 'dark'}
+                        size="btn"
+                        showWordmark={false}
+                      />
+                      {groupAllCompleted ? 'Ver completado' : 'Ver entrenamiento'}
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                );
+              })}
 
               {extraSelectedDayLogs.length > 0 && (
                 <div className="pt-1 space-y-2">
@@ -705,8 +801,10 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
       {/* Section 2: Daily Readiness Hub (Hydration + Test Wellness + Test RPE) */}
       <DailyReadinessPanel patient={patient} todayIso={todayIso} />
 
-      {/* Unified Day Workout Modal (All exercises for selected day + inline completion) */}
-      {isDayWorkoutOpen && selectedDayExercises.length > 0 && (
+      {/* Specific Routine Workout Modal (Scoped to the selected routine card + quick switcher when multiple exist) */}
+      {activeRoutine && (() => {
+        const activeHeader = getRoutineCardHeader(activeRoutine, isSelectedToday);
+        return (
         <div
           role="dialog"
           aria-modal="true"
@@ -715,7 +813,7 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
           className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
-              setIsDayWorkoutOpen(false);
+              setActiveRoutineKey(null);
               setCheckingExercise(null);
               setLogError(null);
             }
@@ -727,7 +825,7 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
               <div className="w-10 h-1 bg-slate-300 rounded-full mx-auto -mt-1 mb-2 sm:hidden" aria-hidden="true" />
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                     <span className="inline-flex items-center gap-1 font-medium text-[#0F766E]">
                       <Calendar className="w-3.5 h-3.5" />
                       {formatFullDateEs(selectedDateIso)}
@@ -737,12 +835,34 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
                         Hoy
                       </span>
                     )}
+                    <RoutineTimeOfDayBadge timeOfDay={activeRoutine.timeOfDay} compact />
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold ${locationChipClasses(activeRoutine.location)}`}
+                    >
+                      {activeRoutine.location === 'Casa' ? (
+                        <Home className="w-2.5 h-2.5" />
+                      ) : (
+                        <Dumbbell className="w-2.5 h-2.5" />
+                      )}
+                      {activeRoutine.location}
+                    </span>
+                    {activeRoutine.scheduleMode === 'daily' && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[10px] font-semibold text-[#15803D]">
+                        <Repeat className="w-2.5 h-2.5" />
+                        Diaria
+                      </span>
+                    )}
                   </div>
                   <h2
                     id="day-workout-modal-title"
                     className="font-display text-lg sm:text-xl font-bold text-[#18181B] mt-1 leading-snug"
                   >
-                    {isSelectedToday ? 'Entrenamiento de hoy' : 'Entrenamiento del día'}
+                    {activeHeader.primaryTitle}
+                    {activeHeader.subtitleName ? (
+                      <span className="font-semibold text-slate-500">
+                        {' '}· {activeHeader.subtitleName}
+                      </span>
+                    ) : null}
                   </h2>
                 </div>
 
@@ -750,106 +870,106 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
                   type="button"
                   data-testid="close-day-workout-btn"
                   onClick={() => {
-                    setIsDayWorkoutOpen(false);
+                    setActiveRoutineKey(null);
                     setCheckingExercise(null);
                     setLogError(null);
                   }}
-                  aria-label="Cerrar entrenamiento del día"
+                  aria-label="Cerrar entrenamiento"
                   className="p-2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 cursor-pointer shrink-0"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
-              {/* Live Day Progress Bar */}
+              {/* Quick Switcher when the day has multiple separate routines */}
+              {selectedDayRoutines.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  {selectedDayRoutines.map((grp) => {
+                    const grpHead = getRoutineCardHeader(grp, isSelectedToday);
+                    const isCurrent = grp.key === activeRoutine.key;
+                    const grpDone = grp.exercises.filter((ex) =>
+                      selectedDayCompletedIds.has(ex.id),
+                    ).length;
+                    return (
+                      <button
+                        key={grp.key}
+                        type="button"
+                        onClick={() => {
+                          setCheckingExercise(null);
+                          setLogError(null);
+                          setActiveRoutineKey(grp.key);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                          isCurrent
+                            ? 'bg-[#18181B] text-white border-[#18181B]'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {grp.timeOfDay && grp.timeOfDay !== 'Libre' && (
+                          <RoutineTimeOfDayIcon timeOfDay={grp.timeOfDay} className="w-3 h-3" />
+                        )}
+                        <span className="truncate max-w-[140px]">{grpHead.shortTabLabel}</span>
+                        <span className="font-mono tabular-nums opacity-80">
+                          {grpDone}/{grp.exercises.length}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Live Routine Progress Bar */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
                   <span
                     data-testid="day-workout-progress-label"
                     className="font-medium text-slate-600 tabular-nums"
                   >
-                    {completedScheduledCount} de {selectedDayExercises.length} ejercicios completados
+                    {activeRoutineCompletedCount} de {activeRoutine.exercises.length}{' '}
+                    {activeRoutine.exercises.length === 1
+                      ? 'ejercicio completado'
+                      : 'ejercicios completados'}
                   </span>
                   <span
                     className={`font-mono tabular-nums font-bold ${
-                      allDayCompleted ? 'text-[#15803D]' : 'text-[#0F766E]'
+                      activeRoutineAllCompleted ? 'text-[#15803D]' : 'text-[#0F766E]'
                     }`}
                   >
-                    {dayCompletionPct}%
+                    {activeRoutinePct}%
                   </span>
                 </div>
                 <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all duration-300 ${
-                      allDayCompleted ? 'bg-emerald-600' : 'bg-[#0F766E]'
+                      activeRoutineAllCompleted ? 'bg-emerald-600' : 'bg-[#0F766E]'
                     }`}
-                    style={{ width: `${dayCompletionPct}%` }}
+                    style={{ width: `${activeRoutinePct}%` }}
                   />
                 </div>
-                {allDayCompleted && (
+                {activeRoutineAllCompleted && (
                   <p className="text-xs font-semibold text-[#15803D] inline-flex items-center gap-1.5 pt-0.5">
                     <BrandLogo variant="light" size="xs" showWordmark={false} />
-                    ¡Excelente! Completaste todo tu entrenamiento de esta jornada.
+                    ¡Excelente! Completaste esta rutina.
                   </p>
                 )}
               </div>
             </div>
 
-            {/* Scrollable Routines & Exercises List inside Modal */}
-            <div className="p-5 sm:p-6 overflow-y-auto space-y-5 flex-1 bg-slate-50/40">
-              {selectedDayRoutines.map((group) => {
-                const showRoutineHeader =
-                  Boolean(group.routineId) ||
-                  Boolean(group.routineVideoUrl || group.routineVideoId) ||
-                  selectedDayRoutines.length > 1;
+            {/* Scrollable Exercises List inside Modal */}
+            <div className="p-5 sm:p-6 overflow-y-auto space-y-4 flex-1 bg-slate-50/40">
+              {(activeRoutine.routineVideoUrl || activeRoutine.routineVideoId) && (
+                <div className="rounded-2xl border border-teal-200/80 bg-white p-4">
+                  <ExerciseVideoPlayer
+                    patientId={patient.id}
+                    videoUrl={activeRoutine.routineVideoUrl}
+                    videoId={activeRoutine.routineVideoId}
+                    videoName={activeRoutine.routineVideoName}
+                    label="Ver video general de la rutina"
+                  />
+                </div>
+              )}
 
-                return (
-                  <div key={group.key} className="space-y-3">
-                    {showRoutineHeader && (
-                      <div className="rounded-2xl border border-teal-200/80 bg-white p-4 space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold ${locationChipClasses(group.location)}`}
-                              >
-                                {group.location === 'Casa' ? (
-                                  <Home className="w-3 h-3" />
-                                ) : (
-                                  <Dumbbell className="w-3 h-3" />
-                                )}
-                                {group.location}
-                              </span>
-                              {group.scheduleMode === 'daily' && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-[#15803D]">
-                                  <Repeat className="w-3 h-3" />
-                                  Rutina diaria
-                                </span>
-                              )}
-                              <span className="text-xs text-slate-500 tabular-nums">
-                                {group.exercises.length}{' '}
-                                {group.exercises.length === 1 ? 'ejercicio' : 'ejercicios'}
-                              </span>
-                            </div>
-                            <h3 className="font-display text-base font-bold text-[#18181B]">
-                              {group.routineTitle}
-                            </h3>
-                          </div>
-                        </div>
-
-                        {(group.routineVideoUrl || group.routineVideoId) && (
-                          <ExerciseVideoPlayer
-                            patientId={patient.id}
-                            videoUrl={group.routineVideoUrl}
-                            videoId={group.routineVideoId}
-                            videoName={group.routineVideoName}
-                            label="Ver video general de la rutina"
-                          />
-                        )}
-                      </div>
-                    )}
-
-                    {group.exercises.map((ex, idx) => {
+              {activeRoutine.exercises.map((ex, idx) => {
                       const isDoneOnDay = selectedDayCompletedIds.has(ex.id);
                       const dayLog = selectedDayLogs.find((l) => l.exerciseId === ex.id);
                       const isCheckingThis = checkingExercise?.id === ex.id;
@@ -1150,20 +1270,17 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
                   </article>
                       );
                     })}
-                  </div>
-                );
-              })}
             </div>
 
             {/* Sticky Modal Footer */}
             <div className="px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-white flex items-center justify-between gap-3 shrink-0">
               <span className="text-xs text-slate-500 font-mono tabular-nums">
-                {completedScheduledCount}/{selectedDayExercises.length} completados
+                {activeRoutineCompletedCount}/{activeRoutine.exercises.length} completados
               </span>
               <button
                 type="button"
                 onClick={() => {
-                  setIsDayWorkoutOpen(false);
+                  setActiveRoutineKey(null);
                   setCheckingExercise(null);
                   setLogError(null);
                 }}
@@ -1174,7 +1291,8 @@ export function PatientRoutineView({ patient }: PatientRoutineViewProps) {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

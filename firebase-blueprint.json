@@ -205,6 +205,11 @@
         "routineOrder": {
           "type": "number"
         },
+        "timeOfDay": {
+          "type": "string",
+          "enum": ["Mañana", "Tarde", "Noche", "Libre"],
+          "description": "Momento del día sugerido para realizar la rutina (Mañana, Tarde, Noche o Libre)."
+        },
         "scheduleMode": {
           "type": "string",
           "enum": ["dates", "daily"]
@@ -1063,6 +1068,67 @@
         }
       },
       "required": ["uid", "patientId", "kinesiologistId", "passKey", "createdAt"]
+    },
+    "SavedRoutineTemplate": {
+      "title": "SavedRoutineTemplate",
+      "description": "Reusable training routine template saved by a kinesiologist so already-prescribed routines can be quickly sent to any date or patient.",
+      "type": "object",
+      "properties": {
+        "kinesiologistId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sourcePatientId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "location": {
+          "type": "string",
+          "enum": ["Casa", "Gimnasio", "Ambos"]
+        },
+        "timeOfDay": {
+          "type": "string",
+          "enum": ["Mañana", "Tarde", "Noche", "Libre"]
+        },
+        "scheduleMode": {
+          "type": "string",
+          "enum": ["dates", "daily"]
+        },
+        "routineVideoUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^https://.*$"
+        },
+        "routineVideoId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "routineVideoName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "exercises": {
+          "type": "array",
+          "description": "Lista ordenada de hasta 30 ejercicios con dosificación, indicaciones y videos adjuntos."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["kinesiologistId", "title", "location", "exercises", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1085,6 +1151,10 @@
     "/appointments/{appointmentId}": {
       "schema": { "$ref": "#/entities/Appointment" },
       "description": "Monthly calendar appointments owned by a kinesiologist and readable by the linked patient."
+    },
+    "/routineTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/SavedRoutineTemplate" },
+      "description": "Reusable prescribed routine library owned by a kinesiologist for fast re-sending across dates or patients."
     },
     "/patients/{patientId}/exercises/{exerciseId}": {
       "schema": { "$ref": "#/entities/PrescribedExercise" },
