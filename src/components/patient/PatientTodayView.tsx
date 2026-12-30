@@ -20,6 +20,7 @@ import {
   buildPatientWeeklyPlan,
   calculatePatientSessionMetrics,
   calculateWaterGoalMl,
+  calculateWeeklyInternalLoad,
   describeRelativeDaysEs,
   formatFullDateEs,
   formatShortDateEs,
@@ -27,6 +28,7 @@ import {
   getDayShortFromIso,
   getUpcomingPatientAppointments,
   inferPatientSex,
+  resolveLatestBodyCompositionMetrics,
   resolveLatestSessionInternalLoad,
   resolvePatientTreatmentZones,
   resolveSyncedPatientDiagnoses,
@@ -39,6 +41,7 @@ interface PatientTodayViewProps {
 export function PatientTodayView({ patient }: PatientTodayViewProps) {
   const {
     appointments,
+    getBodyCompositions,
     getDailyCheckIns,
     getEvaluations,
     getEvolutions,
@@ -51,17 +54,26 @@ export function PatientTodayView({ patient }: PatientTodayViewProps) {
   const logs = getWorkoutLogs(patient.id);
   const evolutions = getEvolutions(patient.id);
   const evaluations = getEvaluations(patient.id);
+  const bodyCompositions = getBodyCompositions(patient.id);
   const dailyCheckIns = getDailyCheckIns(patient.id);
   const todayCheckIn = useMemo(
     () => getCheckInForDate(dailyCheckIns, todayIso),
     [dailyCheckIns, todayIso],
   );
+  const resolvedBodyMetrics = useMemo(
+    () => resolveLatestBodyCompositionMetrics(patient, bodyCompositions, evaluations),
+    [patient, bodyCompositions, evaluations],
+  );
   const waterGoalMl = useMemo(
-    () => todayCheckIn?.waterGoalMl ?? calculateWaterGoalMl(patient.weightKg),
-    [todayCheckIn?.waterGoalMl, patient.weightKg],
+    () => todayCheckIn?.waterGoalMl ?? calculateWaterGoalMl(resolvedBodyMetrics.weightKg),
+    [todayCheckIn?.waterGoalMl, resolvedBodyMetrics.weightKg],
   );
   const latestInternalLoad = useMemo(
     () => resolveLatestSessionInternalLoad(dailyCheckIns, evolutions, logs, todayIso),
+    [dailyCheckIns, evolutions, logs, todayIso],
+  );
+  const weeklyInternalLoad = useMemo(
+    () => calculateWeeklyInternalLoad(dailyCheckIns, evolutions, logs, todayIso),
     [dailyCheckIns, evolutions, logs, todayIso],
   );
 
@@ -190,11 +202,19 @@ export function PatientTodayView({ patient }: PatientTodayViewProps) {
             firstName={firstName}
             sex={patientSex}
             zoneIds={treatmentZones.zoneIds}
+            zoneDetails={treatmentZones.zoneDetails}
             medicalDiagnosis={syncedDiagnoses.medicalDiagnosis}
             kinesicDiagnosis={syncedDiagnoses.kinesicDiagnosisAndPrognosis}
             todayCheckIn={todayCheckIn}
             waterGoalMl={waterGoalMl}
             latestInternalLoad={latestInternalLoad}
+            phase={patient.phase}
+            status={patient.status}
+            heightCm={resolvedBodyMetrics.heightCm}
+            weightKg={resolvedBodyMetrics.weightKg}
+            bodyFatPercent={resolvedBodyMetrics.bodyFatPercent}
+            proteinPercent={resolvedBodyMetrics.proteinPercent}
+            weeklyInternalLoad={weeklyInternalLoad}
           />
         </div>
 

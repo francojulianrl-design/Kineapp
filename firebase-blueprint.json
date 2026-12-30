@@ -83,7 +83,7 @@
         },
         "phone": {
           "type": "string",
-          "maxLength": 40
+          "maxLength": 60
         },
         "weightKg": {
           "type": "number",
@@ -95,18 +95,18 @@
         },
         "medicalDiagnosis": {
           "type": "string",
-          "maxLength": 300,
+          "maxLength": 500,
           "description": "Diagnóstico médico de derivación o patología de base sincronizado con anamnesis y app del paciente."
         },
         "diagnosis": {
           "type": "string",
-          "minLength": 2,
-          "maxLength": 800,
+          "minLength": 1,
+          "maxLength": 1500,
           "description": "Diagnóstico kinésico y pronóstico sincronizado con las evaluaciones clínicas y la app del paciente."
         },
         "affectedArea": {
           "type": "string",
-          "maxLength": 80,
+          "maxLength": 300,
           "description": "Resumen textual de la(s) zona(s) anatómica(s) en tratamiento."
         },
         "affectedAreas": {
@@ -125,6 +125,41 @@
           },
           "description": "Lista de identificadores de las 28 zonas anatómicas de cuerpo completo iluminadas simultáneamente en la silueta del paciente."
         },
+        "affectedZoneDetails": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "zoneId": {
+                "type": "string",
+                "enum": [
+                  "cabeza", "cervical", "espalda-alta", "lumbar",
+                  "hombro-der", "hombro-izq", "brazo-der", "brazo-izq",
+                  "codo-der", "codo-izq", "antebrazo-der", "antebrazo-izq",
+                  "muneca-der", "muneca-izq", "mano-der", "mano-izq",
+                  "cadera-der", "cadera-izq", "muslo-der", "muslo-izq",
+                  "rodilla-der", "rodilla-izq", "pantorrilla-der", "pantorrilla-izq",
+                  "tobillo-der", "tobillo-izq", "pie-der", "pie-izq"
+                ]
+              },
+              "aspect": {
+                "type": "string",
+                "enum": ["Anterior", "Posterior", "Lateral", "Medial"]
+              },
+              "structureType": {
+                "type": "string",
+                "enum": ["Músculo", "Articulación", "Hueso", "Tendón / Ligamento", "Mixto"]
+              },
+              "structures": {
+                "type": "string",
+                "maxLength": 240,
+                "description": "Músculos, articulaciones, huesos o tendones/ligamentos específicos en tratamiento o afectados."
+              }
+            },
+            "required": ["zoneId", "aspect"]
+          },
+          "description": "Detalle anatómico por zona y vista (Anterior, Posterior, Lateral, Medial) con estructuras específicas (músculos, articulaciones, huesos) escritas por el kinesiólogo."
+        },
         "phase": {
           "type": "string",
           "enum": ["Aguda", "Subaguda", "Readaptación", "Alta"]
@@ -135,7 +170,7 @@
         },
         "goals": {
           "type": "string",
-          "maxLength": 500
+          "maxLength": 800
         },
         "planTotalSessions": {
           "type": "number",

@@ -37,6 +37,8 @@ import {
   calculateWaterGoalMl,
   calculateWellnessTotal,
   canUserSwitchRole,
+  extractUniqueZoneIdsFromDetails,
+  formatTreatmentZoneDetailsSummary,
   generateAccessCode,
   isKinesiologistEmail,
   normalizeEmailAddress,
@@ -46,6 +48,7 @@ import {
   sanitizeExerciseVideos,
   sanitizeJumpProtocols,
   sanitizeSavedRoutineExercises,
+  sanitizeTreatmentZoneDetails,
 } from '../utils/clinicalMath';
 import {
   clearAllJumpVideos,
@@ -236,6 +239,9 @@ function mapPatientDoc(id: string, raw: Record<string, unknown>): Patient {
         : undefined,
     affectedAreas: Array.isArray(raw.affectedAreas)
       ? sanitizeAffectedAreas(raw.affectedAreas)
+      : undefined,
+    affectedZoneDetails: Array.isArray(raw.affectedZoneDetails)
+      ? sanitizeTreatmentZoneDetails(raw.affectedZoneDetails)
       : undefined,
     phase: raw.phase as Patient['phase'],
     status: raw.status as Patient['status'],
@@ -1349,6 +1355,14 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
         if (Array.isArray(newPatient.affectedAreas)) {
           patientPayload.affectedAreas = sanitizeAffectedAreas(newPatient.affectedAreas);
         }
+        if (Array.isArray(newPatient.affectedZoneDetails)) {
+          const cleanDetails = sanitizeTreatmentZoneDetails(newPatient.affectedZoneDetails);
+          patientPayload.affectedZoneDetails = cleanDetails;
+          patientPayload.affectedAreas = extractUniqueZoneIdsFromDetails(cleanDetails);
+          if (!patientPayload.affectedArea && cleanDetails.length > 0) {
+            patientPayload.affectedArea = formatTreatmentZoneDetailsSummary(cleanDetails);
+          }
+        }
         if (typeof newPatient.weightKg === 'number' && Number.isFinite(newPatient.weightKg)) {
           patientPayload.weightKg = newPatient.weightKg;
         }
@@ -1386,14 +1400,24 @@ export function ClinicalStoreProvider({ children }: { children: React.ReactNode 
       if (typeof sanitizedPatch.accessCode === 'string') {
         sanitizedPatch.accessCode = normalizePatientAccessCode(sanitizedPatch.accessCode);
       }
+      const updatePayload: Record<string, unknown> = {
+        ...sanitizedPatch,
+        updatedAt: serverTimestamp(),
+      };
+      if (Array.isArray(sanitizedPatch.affectedZoneDetails)) {
+        const cleanDetails = sanitizeTreatmentZoneDetails(sanitizedPatch.affectedZoneDetails);
+        updatePayload.affectedZoneDetails = cleanDetails;
+        updatePayload.affectedAreas = extractUniqueZoneIdsFromDetails(cleanDetails);
+        updatePayload.affectedArea = formatTreatmentZoneDetailsSummary(cleanDetails);
+      } else if (Array.isArray(sanitizedPatch.affectedAreas)) {
+        updatePayload.affectedAreas = sanitizeAffectedAreas(sanitizedPatch.affectedAreas);
+        updatePayload.affectedZoneDetails = deleteField();
+      }
 
       const prevPatient = cloudData.patients.find((p) => p.id === patientId);
       const path = `patients/${patientId}`;
       try {
-        await updateDoc(doc(db, 'patients', patientId), {
-          ...sanitizedPatch,
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(doc(db, 'patients', patientId), updatePayload);
 
         // Keep RUT+Código access pass synchronized if either credential changed
         if (

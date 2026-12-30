@@ -21,15 +21,20 @@ import {
   calculateStreakDays,
   calculateWaterGoalMl,
   calculateWeeklyActivity,
+  calculateWeeklyInternalLoad,
   calculateWellnessTotal,
   canUserSwitchRole,
   describeBodyScore,
   describeHydrationStatus,
+  describePatientRehabStage,
   describeRelativeDaysEs,
   describeRpeLevel,
   describeVisceralFatLevel,
   describeWellnessStatus,
   detectTreatmentZone,
+  evaluateBodyFatPercent,
+  evaluateProteinPercent,
+  evaluateWeightStatus,
   formatLitersEs,
   formatTreatmentAreasSummary,
   generateAccessCode,
@@ -1952,4 +1957,126 @@ test('groupExercisesIntoRoutines orders routines chronologically by timeOfDay an
   }));
   assert.equal(sanitizeSavedRoutineExercises(thirtyFive).length, 30);
 });
+
+test('describePatientRehabStage maps rehab phase and status to Recuperación / Readaptación / Al 100%', () => {
+  assert.deepEqual(describePatientRehabStage('Aguda', 'Activo'), {
+    label: 'Recuperación',
+    step: 1,
+    tone: 'bad',
+  });
+  assert.deepEqual(describePatientRehabStage('Subaguda', 'Activo'), {
+    label: 'Recuperación',
+    step: 1,
+    tone: 'regular',
+  });
+  assert.deepEqual(describePatientRehabStage('Readaptación', 'Activo'), {
+    label: 'Readaptación',
+    step: 2,
+    tone: 'regular',
+  });
+  assert.deepEqual(describePatientRehabStage('Alta', 'Activo'), {
+    label: 'Al 100%',
+    step: 3,
+    tone: 'good',
+  });
+  assert.deepEqual(describePatientRehabStage('Readaptación', 'Alta'), {
+    label: 'Al 100%',
+    step: 3,
+    tone: 'good',
+  });
+});
+
+test('evaluateWeightStatus, evaluateBodyFatPercent, and evaluateProteinPercent classify Bien, Regular, and Mal', () => {
+  assert.equal(evaluateWeightStatus(72, 178)?.tone, 'good');
+  assert.equal(evaluateWeightStatus(85, 178)?.tone, 'regular');
+  assert.equal(evaluateWeightStatus(105, 178)?.tone, 'bad');
+  assert.equal(evaluateWeightStatus(72, undefined), null);
+
+  assert.equal(evaluateBodyFatPercent(16.5, 'Hombre')?.tone, 'good');
+  assert.equal(evaluateBodyFatPercent(22.5, 'Hombre')?.tone, 'regular');
+  assert.equal(evaluateBodyFatPercent(28.0, 'Hombre')?.tone, 'bad');
+  assert.equal(evaluateBodyFatPercent(24.0, 'Mujer')?.tone, 'good');
+  assert.equal(evaluateBodyFatPercent(31.0, 'Mujer')?.tone, 'regular');
+  assert.equal(evaluateBodyFatPercent(36.0, 'Mujer')?.tone, 'bad');
+
+  assert.equal(evaluateProteinPercent(17.4, 'Hombre')?.tone, 'good');
+  assert.equal(evaluateProteinPercent(15.2, 'Hombre')?.tone, 'regular');
+  assert.equal(evaluateProteinPercent(13.8, 'Hombre')?.tone, 'bad');
+  assert.equal(evaluateProteinPercent(15.5, 'Mujer')?.tone, 'good');
+  assert.equal(evaluateProteinPercent(14.0, 'Mujer')?.tone, 'regular');
+  assert.equal(evaluateProteinPercent(12.8, 'Mujer')?.tone, 'bad');
+});
+
+test('calculateWeeklyInternalLoad sums current Mon–Sun session UA and grades load', () => {
+  // 2026-12-30 is Wednesday -> Mon 2026-12-28 .. Sun 2027-01-03
+  const checkIns: DailyCheckIn[] = [
+    {
+      id: 'chk-1',
+      patientId: 'p-1',
+      authorUid: 'u-1',
+      date: '2026-12-28',
+      rpe: 6,
+      waterMl: 2000,
+      waterGoalMl: 2500,
+      createdAt: '2026-12-28T10:00:00Z',
+      updatedAt: '2026-12-28T10:00:00Z',
+    },
+    {
+      id: 'chk-2',
+      patientId: 'p-1',
+      authorUid: 'u-1',
+      date: '2026-12-30',
+      rpe: 7,
+      waterMl: 2000,
+      waterGoalMl: 2500,
+      createdAt: '2026-12-30T10:00:00Z',
+      updatedAt: '2026-12-30T10:00:00Z',
+    },
+  ];
+  const evolutions: ClinicalEvolution[] = [
+    {
+      id: 'evo-prev-week',
+      patientId: 'p-1',
+      kinesiologistId: 'k-1',
+      date: '2026-12-26', // previous week Saturday — must NOT be counted
+      sessionNumber: 1,
+      workDurationMinutes: 60,
+      painEva: 2,
+      mobilityNotes: '',
+      treatmentPerformed: '',
+      createdAt: '2026-12-26T10:00:00Z',
+    },
+    {
+      id: 'evo-1',
+      patientId: 'p-1',
+      kinesiologistId: 'k-1',
+      date: '2026-12-28',
+      sessionNumber: 2,
+      workDurationMinutes: 50, // 6 * 50 = 300 UA
+      painEva: 2,
+      mobilityNotes: '',
+      treatmentPerformed: '',
+      createdAt: '2026-12-28T10:00:00Z',
+    },
+    {
+      id: 'evo-2',
+      patientId: 'p-1',
+      kinesiologistId: 'k-1',
+      date: '2026-12-30',
+      sessionNumber: 3,
+      workDurationMinutes: 60, // 7 * 60 = 420 UA
+      painEva: 2,
+      mobilityNotes: '',
+      treatmentPerformed: '',
+      createdAt: '2026-12-30T10:00:00Z',
+    },
+  ];
+
+  const weekly = calculateWeeklyInternalLoad(checkIns, evolutions, [], '2026-12-30');
+  assert.equal(weekly.totalLoadAu, 720);
+  assert.equal(weekly.sessionCount, 2);
+  assert.equal(weekly.status.tone, 'good');
+  assert.equal(weekly.status.label, 'Bien');
+});
+
 

@@ -1,4 +1,6 @@
 import type {
+  AffectedStructureType,
+  AnatomicalAspect,
   AnatomicalZoneId,
   AppRole,
   Appointment,
@@ -23,10 +25,13 @@ import type {
   PainCharacter,
   Patient,
   PatientSex,
+  PatientStatus,
   PrescribedExercise,
+  RehabPhase,
   RoutineTimeOfDay,
   SavedRoutineExerciseItem,
   SelectableZoneId,
+  TreatmentZoneDetail,
   WellnessScores,
   WorkoutLog,
 } from '../types/clinical';
@@ -1676,6 +1681,145 @@ export function formatTreatmentAreasSummary(zoneIds: SelectableZoneId[]): string
   return clean.map(getSelectableZoneLabel).join(', ').slice(0, 80);
 }
 
+export const ANATOMICAL_ASPECTS: readonly AnatomicalAspect[] = [
+  'Anterior',
+  'Posterior',
+  'Lateral',
+  'Medial',
+];
+
+export const AFFECTED_STRUCTURE_TYPES: readonly AffectedStructureType[] = [
+  'Músculo',
+  'Articulación',
+  'Hueso',
+  'Tendón / Ligamento',
+  'Mixto',
+];
+
+const ANATOMICAL_ASPECT_SET = new Set<string>(ANATOMICAL_ASPECTS);
+const AFFECTED_STRUCTURE_TYPE_SET = new Set<string>(AFFECTED_STRUCTURE_TYPES);
+const POSTERIOR_DEFAULT_ZONES = new Set<SelectableZoneId>([
+  'cervical',
+  'espalda-alta',
+  'lumbar',
+  'pantorrilla-der',
+  'pantorrilla-izq',
+]);
+
+export const MAX_TREATMENT_ZONE_DETAILS = 28;
+export const MAX_ZONE_STRUCTURES_LENGTH = 240;
+
+export function getDefaultAspectForZone(zoneId: SelectableZoneId): AnatomicalAspect {
+  return POSTERIOR_DEFAULT_ZONES.has(zoneId) ? 'Posterior' : 'Anterior';
+}
+
+export function getZoneDetailKey(zoneId: SelectableZoneId, aspect: AnatomicalAspect): string {
+  return `${zoneId}::${aspect}`;
+}
+
+export function sanitizeTreatmentZoneDetails(details: unknown): TreatmentZoneDetail[] {
+  if (!Array.isArray(details)) return [];
+  const seen = new Set<string>();
+  const result: TreatmentZoneDetail[] = [];
+
+  for (const raw of details) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    if (typeof item.zoneId !== 'string' || !SELECTABLE_ZONE_SET.has(item.zoneId)) continue;
+    const zoneId = item.zoneId as SelectableZoneId;
+
+    const aspect: AnatomicalAspect =
+      typeof item.aspect === 'string' && ANATOMICAL_ASPECT_SET.has(item.aspect)
+        ? (item.aspect as AnatomicalAspect)
+        : getDefaultAspectForZone(zoneId);
+
+    const key = getZoneDetailKey(zoneId, aspect);
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const clean: TreatmentZoneDetail = { zoneId, aspect };
+
+    if (
+      typeof item.structureType === 'string' &&
+      AFFECTED_STRUCTURE_TYPE_SET.has(item.structureType)
+    ) {
+      clean.structureType = item.structureType as AffectedStructureType;
+    }
+
+    if (typeof item.structures === 'string') {
+      const trimmed = item.structures.trim().slice(0, MAX_ZONE_STRUCTURES_LENGTH);
+      if (trimmed.length > 0) {
+        clean.structures = trimmed;
+      }
+    }
+
+    result.push(clean);
+    if (result.length >= MAX_TREATMENT_ZONE_DETAILS) break;
+  }
+
+  return result;
+}
+
+export function extractUniqueZoneIdsFromDetails(
+  details: TreatmentZoneDetail[],
+): SelectableZoneId[] {
+  const clean = sanitizeTreatmentZoneDetails(details);
+  return sanitizeAffectedAreas(clean.map((d) => d.zoneId));
+}
+
+export function upsertTreatmentZoneDetail(
+  currentDetails: TreatmentZoneDetail[],
+  detail: TreatmentZoneDetail,
+  previousKey?: string,
+): TreatmentZoneDetail[] {
+  const clean = sanitizeTreatmentZoneDetails(currentDetails);
+  if (!SELECTABLE_ZONE_SET.has(detail.zoneId)) return clean;
+
+  const normalized = sanitizeTreatmentZoneDetails([detail])[0];
+  if (!normalized) return clean;
+
+  const nextKey = getZoneDetailKey(normalized.zoneId, normalized.aspect);
+  const filtered = clean.filter((entry) => {
+    const k = getZoneDetailKey(entry.zoneId, entry.aspect);
+    if (previousKey && k === previousKey) return false;
+    if (k === nextKey) return false;
+    return true;
+  });
+
+  if (previousKey) {
+    const existingIdx = clean.findIndex(
+      (entry) => getZoneDetailKey(entry.zoneId, entry.aspect) === previousKey,
+    );
+    if (existingIdx >= 0) {
+      const copy = [...filtered];
+      copy.splice(Math.min(existingIdx, copy.length), 0, normalized);
+      return copy.slice(0, MAX_TREATMENT_ZONE_DETAILS);
+    }
+  }
+
+  return [...filtered, normalized].slice(0, MAX_TREATMENT_ZONE_DETAILS);
+}
+
+export function removeTreatmentZoneDetail(
+  currentDetails: TreatmentZoneDetail[],
+  zoneId: SelectableZoneId,
+  aspect: AnatomicalAspect,
+): TreatmentZoneDetail[] {
+  const targetKey = getZoneDetailKey(zoneId, aspect);
+  return sanitizeTreatmentZoneDetails(currentDetails).filter(
+    (entry) => getZoneDetailKey(entry.zoneId, entry.aspect) !== targetKey,
+  );
+}
+
+export function formatTreatmentZoneDetailsSummary(details: TreatmentZoneDetail[]): string {
+  const clean = sanitizeTreatmentZoneDetails(details);
+  if (clean.length === 0) return '';
+  return clean
+    .map((entry) => `${getSelectableZoneLabel(entry.zoneId)} (${entry.aspect})`)
+    .join(', ')
+    .slice(0, 80);
+}
+
 const COMMON_FEMALE_NAMES = new Set([
   'sofia', 'valentina', 'camila', 'martina', 'isidora', 'florencia', 'emilia', 'antonia',
   'catalina', 'fernanda', 'paula', 'maria', 'lucia', 'daniela', 'javiera', 'constanza',
@@ -1867,33 +2011,54 @@ export function detectTreatmentZone(
 export interface ResolvedTreatmentZones {
   zoneIds: SelectableZoneId[];
   labels: string[];
+  zoneDetails: TreatmentZoneDetail[];
 }
 
 /**
- * Resolves the active illuminated zones for a patient's silhouette.
- * Respects explicit multi-zone selection (including an intentionally cleared `[]`),
- * and falls back to diagnosis/affectedArea detection with bilateral expansion for legacy records.
+ * Resolves the active illuminated zones and structured view/structure notes for a patient's
+ * 4-view body silhouette. Respects explicit `affectedZoneDetails` (including an intentionally
+ * cleared `[]`), falls back to `affectedAreas`, and finally falls back to diagnosis detection.
  */
 export function resolvePatientTreatmentZones(
   patient: {
+    affectedZoneDetails?: TreatmentZoneDetail[];
     affectedAreas?: SelectableZoneId[];
     affectedArea?: string;
     diagnosis: string;
   },
   romJointLabel?: string,
 ): ResolvedTreatmentZones {
-  if (Array.isArray(patient.affectedAreas)) {
-    const zoneIds = sanitizeAffectedAreas(patient.affectedAreas);
+  if (Array.isArray(patient.affectedZoneDetails)) {
+    const zoneDetails = sanitizeTreatmentZoneDetails(patient.affectedZoneDetails);
+    const zoneIds = extractUniqueZoneIdsFromDetails(zoneDetails);
     return {
       zoneIds,
       labels: zoneIds.map(getSelectableZoneLabel),
+      zoneDetails,
+    };
+  }
+  if (Array.isArray(patient.affectedAreas)) {
+    const zoneIds = sanitizeAffectedAreas(patient.affectedAreas);
+    const zoneDetails: TreatmentZoneDetail[] = zoneIds.map((zoneId) => ({
+      zoneId,
+      aspect: getDefaultAspectForZone(zoneId),
+    }));
+    return {
+      zoneIds,
+      labels: zoneIds.map(getSelectableZoneLabel),
+      zoneDetails,
     };
   }
   const detected = detectTreatmentZone(patient.diagnosis, patient.affectedArea, romJointLabel);
   const zoneIds = expandAnatomicalZoneToSelectable(detected.zoneId);
+  const zoneDetails: TreatmentZoneDetail[] = zoneIds.map((zoneId) => ({
+    zoneId,
+    aspect: getDefaultAspectForZone(zoneId),
+  }));
   return {
     zoneIds,
     labels: zoneIds.map(getSelectableZoneLabel),
+    zoneDetails,
   };
 }
 
@@ -3907,3 +4072,225 @@ export function formatClinicalSaveError(
   }
   return fallback;
 }
+
+export type ClinicalTrafficTone = 'good' | 'regular' | 'bad' | 'neutral';
+
+export interface ClinicalMetricStatus {
+  tone: ClinicalTrafficTone;
+  label: 'Bien' | 'Regular' | 'Mal' | 'Sin dato';
+}
+
+export interface RehabStageSummary {
+  label: 'Recuperación' | 'Readaptación' | 'Al 100%';
+  step: 1 | 2 | 3;
+  tone: ClinicalTrafficTone;
+}
+
+export function describePatientRehabStage(
+  phase: RehabPhase,
+  status: PatientStatus,
+): RehabStageSummary {
+  if (phase === 'Alta' || status === 'Alta') {
+    return { label: 'Al 100%', step: 3, tone: 'good' };
+  }
+  if (phase === 'Readaptación') {
+    return { label: 'Readaptación', step: 2, tone: 'regular' };
+  }
+  if (phase === 'Aguda') {
+    return { label: 'Recuperación', step: 1, tone: 'bad' };
+  }
+  return { label: 'Recuperación', step: 1, tone: 'regular' };
+}
+
+export function evaluateWeightStatus(
+  weightKg?: number,
+  heightCm?: number,
+): ClinicalMetricStatus | null {
+  const bmi = calculateBmi(weightKg, heightCm);
+  if (!bmi) return null;
+  if (bmi.value >= 18.5 && bmi.value < 25) {
+    return { tone: 'good', label: 'Bien' };
+  }
+  if ((bmi.value >= 17.5 && bmi.value < 18.5) || (bmi.value >= 25 && bmi.value < 30)) {
+    return { tone: 'regular', label: 'Regular' };
+  }
+  return { tone: 'bad', label: 'Mal' };
+}
+
+export function evaluateBodyFatPercent(
+  bodyFatPercent: number | undefined,
+  sex: PatientSex,
+): ClinicalMetricStatus | null {
+  if (typeof bodyFatPercent !== 'number' || !Number.isFinite(bodyFatPercent)) return null;
+  if (sex === 'Mujer') {
+    if (bodyFatPercent >= 16 && bodyFatPercent <= 28) {
+      return { tone: 'good', label: 'Bien' };
+    }
+    if ((bodyFatPercent >= 14 && bodyFatPercent < 16) || (bodyFatPercent > 28 && bodyFatPercent <= 33)) {
+      return { tone: 'regular', label: 'Regular' };
+    }
+    return { tone: 'bad', label: 'Mal' };
+  }
+  if (bodyFatPercent >= 8 && bodyFatPercent <= 20) {
+    return { tone: 'good', label: 'Bien' };
+  }
+  if ((bodyFatPercent >= 6 && bodyFatPercent < 8) || (bodyFatPercent > 20 && bodyFatPercent <= 25)) {
+    return { tone: 'regular', label: 'Regular' };
+  }
+  return { tone: 'bad', label: 'Mal' };
+}
+
+export function evaluateProteinPercent(
+  proteinPercent: number | undefined,
+  sex: PatientSex,
+): ClinicalMetricStatus | null {
+  if (typeof proteinPercent !== 'number' || !Number.isFinite(proteinPercent)) return null;
+  if (sex === 'Mujer') {
+    if (proteinPercent >= 15) {
+      return { tone: 'good', label: 'Bien' };
+    }
+    if (proteinPercent >= 13.5) {
+      return { tone: 'regular', label: 'Regular' };
+    }
+    return { tone: 'bad', label: 'Mal' };
+  }
+  if (proteinPercent >= 16) {
+    return { tone: 'good', label: 'Bien' };
+  }
+  if (proteinPercent >= 14.5) {
+    return { tone: 'regular', label: 'Regular' };
+  }
+  return { tone: 'bad', label: 'Mal' };
+}
+
+export interface WeeklyInternalLoadSummary {
+  totalLoadAu: number;
+  sessionCount: number;
+  status: ClinicalMetricStatus;
+}
+
+/**
+ * Sums Foster Session-RPE internal load (UA) across the Monday–Sunday week containing referenceIso.
+ */
+export function calculateWeeklyInternalLoad(
+  checkIns: DailyCheckIn[],
+  evolutions: ClinicalEvolution[],
+  workoutLogs: WorkoutLog[],
+  referenceIso: string,
+): WeeklyInternalLoadSummary {
+  const [y, m, d] = referenceIso.split('-').map(Number);
+  const refUtc = new Date(Date.UTC(y, m - 1, d));
+  const mondayOffset = (refUtc.getUTCDay() + 6) % 7;
+  const mondayIso = addDaysIso(referenceIso, -mondayOffset);
+
+  let totalLoadAu = 0;
+  let sessionCount = 0;
+  for (let i = 0; i < 7; i += 1) {
+    const iso = addDaysIso(mondayIso, i);
+    const duration = getSessionDurationForDate(evolutions, iso);
+    const rpe = getEffectiveRpeForDate(checkIns, workoutLogs, iso);
+    const loadAu = calculateInternalLoadAu(rpe, duration);
+    if (loadAu !== null) {
+      totalLoadAu += loadAu;
+      sessionCount += 1;
+    }
+  }
+
+  if (sessionCount === 0 || totalLoadAu === 0) {
+    return {
+      totalLoadAu: 0,
+      sessionCount: 0,
+      status: { tone: 'neutral', label: 'Sin dato' },
+    };
+  }
+  if (totalLoadAu >= 300 && totalLoadAu <= 1600) {
+    return {
+      totalLoadAu,
+      sessionCount,
+      status: { tone: 'good', label: 'Bien' },
+    };
+  }
+  if ((totalLoadAu > 0 && totalLoadAu < 300) || (totalLoadAu > 1600 && totalLoadAu <= 2200)) {
+    return {
+      totalLoadAu,
+      sessionCount,
+      status: { tone: 'regular', label: 'Regular' },
+    };
+  }
+  return {
+    totalLoadAu,
+    sessionCount,
+    status: { tone: 'bad', label: 'Mal' },
+  };
+}
+
+export interface ResolvedBodyMetrics {
+  weightKg?: number;
+  heightCm?: number;
+  bodyFatPercent?: number;
+  proteinPercent?: number;
+}
+
+export function resolveLatestBodyCompositionMetrics(
+  patient: Patient,
+  bodyCompositions: BodyCompositionRecord[],
+  evaluations: ClinicalEvaluation[],
+): ResolvedBodyMetrics {
+  type DatedComp = EvaluationBodyComposition & { date: string };
+  const candidates: DatedComp[] = [];
+
+  for (const bc of bodyCompositions) {
+    candidates.push({ ...bc, date: bc.date });
+  }
+  for (const ev of evaluations) {
+    if (ev.bodyComposition) {
+      candidates.push({ ...ev.bodyComposition, date: ev.date });
+    }
+  }
+  candidates.sort((a, b) => b.date.localeCompare(a.date));
+
+  const latestFat = candidates.find(
+    (c) => typeof c.bodyFatPercent === 'number' && Number.isFinite(c.bodyFatPercent),
+  )?.bodyFatPercent;
+
+  let latestProtein = candidates.find(
+    (c) => typeof c.proteinPercent === 'number' && Number.isFinite(c.proteinPercent),
+  )?.proteinPercent;
+
+  if (latestProtein === undefined) {
+    const withProteinMass = candidates.find(
+      (c) =>
+        typeof c.proteinMassKg === 'number' &&
+        Number.isFinite(c.proteinMassKg) &&
+        typeof c.weightKg === 'number' &&
+        Number.isFinite(c.weightKg) &&
+        c.weightKg > 0,
+    );
+    if (withProteinMass && withProteinMass.proteinMassKg !== undefined && withProteinMass.weightKg) {
+      latestProtein = Number(
+        ((withProteinMass.proteinMassKg / withProteinMass.weightKg) * 100).toFixed(1),
+      );
+    }
+  }
+
+  const latestHeight = candidates.find(
+    (c) => typeof c.heightCm === 'number' && Number.isFinite(c.heightCm),
+  )?.heightCm;
+
+  const weightKg =
+    resolveEffectivePatientWeightKg(patient, bodyCompositions, evaluations) ??
+    candidates.find((c) => typeof c.weightKg === 'number' && Number.isFinite(c.weightKg))?.weightKg;
+
+  const heightCm =
+    typeof patient.heightCm === 'number' && Number.isFinite(patient.heightCm)
+      ? patient.heightCm
+      : latestHeight;
+
+  return {
+    weightKg,
+    heightCm,
+    bodyFatPercent: latestFat,
+    proteinPercent: latestProtein,
+  };
+}
+

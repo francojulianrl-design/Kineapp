@@ -77,35 +77,47 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidPatient(data) {
+    function isValidTreatmentZoneDetail(d) {
+      return d is map
+        && d.keys().hasAll(['zoneId', 'aspect'])
+        && d.keys().hasOnly(['zoneId', 'aspect', 'structureType', 'structures'])
+        && d.zoneId is string && d.zoneId in [
+          'cabeza', 'cervical', 'espalda-alta', 'lumbar',
+          'hombro-der', 'hombro-izq', 'brazo-der', 'brazo-izq',
+          'codo-der', 'codo-izq', 'antebrazo-der', 'antebrazo-izq',
+          'muneca-der', 'muneca-izq', 'mano-der', 'mano-izq',
+          'cadera-der', 'cadera-izq', 'muslo-der', 'muslo-izq',
+          'rodilla-der', 'rodilla-izq', 'pantorrilla-der', 'pantorrilla-izq',
+          'tobillo-der', 'tobillo-izq', 'pie-der', 'pie-izq'
+        ]
+        && d.aspect is string && d.aspect in ['Anterior', 'Posterior', 'Lateral', 'Medial']
+        && (!('structureType' in d) || d.structureType == null || (d.structureType is string && d.structureType in ['Músculo', 'Articulación', 'Hueso', 'Tendón / Ligamento', 'Mixto']))
+        && (!('structures' in d) || d.structures == null || (d.structures is string && d.structures.size() <= 240));
+    }
+
+    function isValidPatientFields(data) {
       return data.keys().hasAll([
-          'kinesiologistId', 'kinesiologistName', 'patientEmail', 'fullName',
-          'documentId', 'birthDate', 'age', 'healthInsurance', 'diagnosis',
-          'phase', 'status', 'goals', 'accessCode', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'kinesiologistId', 'kinesiologistName', 'patientUid', 'patientEmail', 'fullName',
-          'documentId', 'birthDate', 'age', 'sex', 'healthInsurance', 'phone', 'weightKg', 'heightCm',
-          'medicalDiagnosis', 'diagnosis', 'affectedArea', 'affectedAreas', 'phase', 'status', 'goals', 'planTotalSessions',
-          'weeklyTargetSessions', 'accessCode', 'createdAt', 'updatedAt'
+          'kinesiologistId', 'kinesiologistName', 'fullName',
+          'documentId', 'age', 'diagnosis',
+          'phase', 'status', 'accessCode', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.kinesiologistId)
         && data.kinesiologistName is string && data.kinesiologistName.size() >= 1 && data.kinesiologistName.size() <= 120
-        && (!('patientUid' in data) || (data.patientUid is string && data.patientUid.size() <= 128))
-        && data.patientEmail is string && data.patientEmail.size() <= 160
+        && (!('patientUid' in data) || data.patientUid == null || (data.patientUid is string && data.patientUid.size() <= 128))
+        && (!('patientEmail' in data) || data.patientEmail == null || (data.patientEmail is string && data.patientEmail.size() <= 160))
         && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
         && data.documentId is string && data.documentId.size() >= 3 && data.documentId.size() <= 40
-        && data.birthDate is string && data.birthDate.size() == 10 && data.birthDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && (!('birthDate' in data) || data.birthDate == null || (data.birthDate is string && (data.birthDate.size() == 0 || (data.birthDate.size() == 10 && data.birthDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))))
         && data.age is number && data.age >= 0 && data.age <= 120
-        && (!('sex' in data) || (data.sex is string && data.sex in ['Hombre', 'Mujer']))
-        && data.healthInsurance is string && data.healthInsurance in ['Fonasa', 'Isapre', 'Particular']
-        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
-        && (!('weightKg' in data) || (data.weightKg is number && data.weightKg >= 1 && data.weightKg <= 350))
-        && (!('heightCm' in data) || (data.heightCm is number && data.heightCm >= 30 && data.heightCm <= 250))
-        && (!('medicalDiagnosis' in data) || (data.medicalDiagnosis is string && data.medicalDiagnosis.size() <= 300))
-        && data.diagnosis is string && data.diagnosis.size() >= 2 && data.diagnosis.size() <= 800
-        && (!('affectedArea' in data) || (data.affectedArea is string && data.affectedArea.size() <= 80))
-        && (!('affectedAreas' in data) || (
+        && (!('sex' in data) || data.sex == null || (data.sex is string && data.sex in ['Hombre', 'Mujer']))
+        && (!('healthInsurance' in data) || data.healthInsurance == null || (data.healthInsurance is string && data.healthInsurance in ['Fonasa', 'Isapre', 'Particular']))
+        && (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 60))
+        && (!('weightKg' in data) || data.weightKg == null || (data.weightKg is number && data.weightKg >= 1 && data.weightKg <= 350))
+        && (!('heightCm' in data) || data.heightCm == null || (data.heightCm is number && data.heightCm >= 30 && data.heightCm <= 250))
+        && (!('medicalDiagnosis' in data) || data.medicalDiagnosis == null || (data.medicalDiagnosis is string && data.medicalDiagnosis.size() <= 500))
+        && data.diagnosis is string && data.diagnosis.size() >= 1 && data.diagnosis.size() <= 1500
+        && (!('affectedArea' in data) || data.affectedArea == null || (data.affectedArea is string && data.affectedArea.size() <= 300))
+        && (!('affectedAreas' in data) || data.affectedAreas == null || (
           data.affectedAreas is list &&
           data.affectedAreas.size() <= 28 &&
           (data.affectedAreas.size() == 0 || (
@@ -121,14 +133,93 @@ service cloud.firestore {
             ])
           ))
         ))
+        && (!('affectedZoneDetails' in data) || data.affectedZoneDetails == null || (
+          data.affectedZoneDetails is list &&
+          data.affectedZoneDetails.size() <= 28 &&
+          (data.affectedZoneDetails.size() == 0 || isValidTreatmentZoneDetail(data.affectedZoneDetails[0])) &&
+          (data.affectedZoneDetails.size() <= 1 || isValidTreatmentZoneDetail(data.affectedZoneDetails[1])) &&
+          (data.affectedZoneDetails.size() <= 2 || isValidTreatmentZoneDetail(data.affectedZoneDetails[2])) &&
+          (data.affectedZoneDetails.size() <= 3 || isValidTreatmentZoneDetail(data.affectedZoneDetails[3])) &&
+          (data.affectedZoneDetails.size() <= 4 || isValidTreatmentZoneDetail(data.affectedZoneDetails[4])) &&
+          (data.affectedZoneDetails.size() <= 5 || isValidTreatmentZoneDetail(data.affectedZoneDetails[5])) &&
+          (data.affectedZoneDetails.size() <= 6 || isValidTreatmentZoneDetail(data.affectedZoneDetails[6])) &&
+          (data.affectedZoneDetails.size() <= 7 || isValidTreatmentZoneDetail(data.affectedZoneDetails[7]))
+        ))
         && data.phase is string && data.phase in ['Aguda', 'Subaguda', 'Readaptación', 'Alta']
         && data.status is string && data.status in ['Activo', 'Seguimiento', 'Alta']
-        && data.goals is string && data.goals.size() <= 500
-        && (!('planTotalSessions' in data) || (data.planTotalSessions is number && data.planTotalSessions >= 1 && data.planTotalSessions <= 50))
-        && (!('weeklyTargetSessions' in data) || (data.weeklyTargetSessions is number && data.weeklyTargetSessions >= 1 && data.weeklyTargetSessions <= 7))
-        && data.accessCode is string && data.accessCode.size() >= 4 && data.accessCode.size() <= 16 && data.accessCode.matches('^[A-Z0-9\\-]+$')
-        && data.createdAt is timestamp
+        && (!('goals' in data) || data.goals == null || (data.goals is string && data.goals.size() <= 800))
+        && (!('planTotalSessions' in data) || data.planTotalSessions == null || (data.planTotalSessions is number && data.planTotalSessions >= 1 && data.planTotalSessions <= 50))
+        && (!('weeklyTargetSessions' in data) || data.weeklyTargetSessions == null || (data.weeklyTargetSessions is number && data.weeklyTargetSessions >= 1 && data.weeklyTargetSessions <= 7))
+        && data.accessCode is string && data.accessCode.size() >= 3 && data.accessCode.size() <= 32
+        && (data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64))
         && data.updatedAt is timestamp;
+    }
+
+    function isValidPatientUpdate(data, changed) {
+      return (!('kinesiologistName' in changed) || (data.kinesiologistName is string && data.kinesiologistName.size() >= 1 && data.kinesiologistName.size() <= 120))
+        && (!('patientUid' in changed) || !('patientUid' in data) || data.patientUid == null || (data.patientUid is string && data.patientUid.size() <= 128))
+        && (!('patientEmail' in changed) || !('patientEmail' in data) || data.patientEmail == null || (data.patientEmail is string && data.patientEmail.size() <= 160))
+        && (!('fullName' in changed) || (data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120))
+        && (!('documentId' in changed) || (data.documentId is string && data.documentId.size() >= 3 && data.documentId.size() <= 40))
+        && (!('birthDate' in changed) || !('birthDate' in data) || data.birthDate == null || (data.birthDate is string && (data.birthDate.size() == 0 || (data.birthDate.size() == 10 && data.birthDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))))
+        && (!('age' in changed) || (data.age is number && data.age >= 0 && data.age <= 120))
+        && (!('sex' in changed) || !('sex' in data) || data.sex == null || (data.sex is string && data.sex in ['Hombre', 'Mujer']))
+        && (!('phone' in changed) || !('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 60))
+        && (!('weightKg' in changed) || !('weightKg' in data) || data.weightKg == null || (data.weightKg is number && data.weightKg >= 1 && data.weightKg <= 350))
+        && (!('heightCm' in changed) || !('heightCm' in data) || data.heightCm == null || (data.heightCm is number && data.heightCm >= 30 && data.heightCm <= 250))
+        && (!('medicalDiagnosis' in changed) || !('medicalDiagnosis' in data) || data.medicalDiagnosis == null || (data.medicalDiagnosis is string && data.medicalDiagnosis.size() <= 500))
+        && (!('diagnosis' in changed) || (data.diagnosis is string && data.diagnosis.size() >= 1 && data.diagnosis.size() <= 1500))
+        && (!('affectedArea' in changed) || !('affectedArea' in data) || data.affectedArea == null || (data.affectedArea is string && data.affectedArea.size() <= 300))
+        && (!('affectedAreas' in changed) || !('affectedAreas' in data) || data.affectedAreas == null || (
+          data.affectedAreas is list &&
+          data.affectedAreas.size() <= 28 &&
+          (data.affectedAreas.size() == 0 || (
+            data.affectedAreas[0] is string &&
+            data.affectedAreas.hasOnly([
+              'cabeza', 'cervical', 'espalda-alta', 'lumbar',
+              'hombro-der', 'hombro-izq', 'brazo-der', 'brazo-izq',
+              'codo-der', 'codo-izq', 'antebrazo-der', 'antebrazo-izq',
+              'muneca-der', 'muneca-izq', 'mano-der', 'mano-izq',
+              'cadera-der', 'cadera-izq', 'muslo-der', 'muslo-izq',
+              'rodilla-der', 'rodilla-izq', 'pantorrilla-der', 'pantorrilla-izq',
+              'tobillo-der', 'tobillo-izq', 'pie-der', 'pie-izq'
+            ])
+          ))
+        ))
+        && (!('affectedZoneDetails' in changed) || !('affectedZoneDetails' in data) || data.affectedZoneDetails == null || (
+          data.affectedZoneDetails is list &&
+          data.affectedZoneDetails.size() <= 28 &&
+          (data.affectedZoneDetails.size() == 0 || isValidTreatmentZoneDetail(data.affectedZoneDetails[0])) &&
+          (data.affectedZoneDetails.size() <= 1 || isValidTreatmentZoneDetail(data.affectedZoneDetails[1])) &&
+          (data.affectedZoneDetails.size() <= 2 || isValidTreatmentZoneDetail(data.affectedZoneDetails[2])) &&
+          (data.affectedZoneDetails.size() <= 3 || isValidTreatmentZoneDetail(data.affectedZoneDetails[3])) &&
+          (data.affectedZoneDetails.size() <= 4 || isValidTreatmentZoneDetail(data.affectedZoneDetails[4])) &&
+          (data.affectedZoneDetails.size() <= 5 || isValidTreatmentZoneDetail(data.affectedZoneDetails[5])) &&
+          (data.affectedZoneDetails.size() <= 6 || isValidTreatmentZoneDetail(data.affectedZoneDetails[6])) &&
+          (data.affectedZoneDetails.size() <= 7 || isValidTreatmentZoneDetail(data.affectedZoneDetails[7]))
+        ))
+        && (!('phase' in changed) || (data.phase is string && data.phase in ['Aguda', 'Subaguda', 'Readaptación', 'Alta']))
+        && (!('status' in changed) || (data.status is string && data.status in ['Activo', 'Seguimiento', 'Alta']))
+        && (!('goals' in changed) || !('goals' in data) || data.goals == null || (data.goals is string && data.goals.size() <= 800))
+        && (!('planTotalSessions' in changed) || !('planTotalSessions' in data) || data.planTotalSessions == null || (data.planTotalSessions is number && data.planTotalSessions >= 1 && data.planTotalSessions <= 50))
+        && (!('weeklyTargetSessions' in changed) || !('weeklyTargetSessions' in data) || data.weeklyTargetSessions == null || (data.weeklyTargetSessions is number && data.weeklyTargetSessions >= 1 && data.weeklyTargetSessions <= 7))
+        && (!('accessCode' in changed) || (data.accessCode is string && data.accessCode.size() >= 3 && data.accessCode.size() <= 32))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPatient(data) {
+      return isValidPatientFields(data)
+        && data.keys().hasAll(['patientEmail', 'birthDate', 'healthInsurance', 'goals'])
+        && data.keys().hasOnly([
+          'kinesiologistId', 'kinesiologistName', 'patientUid', 'patientEmail', 'fullName',
+          'documentId', 'birthDate', 'age', 'sex', 'healthInsurance', 'phone', 'weightKg', 'heightCm',
+          'medicalDiagnosis', 'diagnosis', 'affectedArea', 'affectedAreas', 'affectedZoneDetails', 'phase', 'status', 'goals', 'planTotalSessions',
+          'weeklyTargetSessions', 'accessCode', 'createdAt', 'updatedAt'
+        ])
+        && data.birthDate is string && data.birthDate.size() == 10 && data.birthDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.healthInsurance is string && data.healthInsurance in ['Fonasa', 'Isapre', 'Particular']
+        && data.accessCode.matches('^[A-Z0-9\\-]+$')
+        && data.createdAt is timestamp;
     }
 
     function isValidExerciseVideoItem(v) {
@@ -816,19 +907,25 @@ service cloud.firestore {
 
       allow update: if isVerified()
         && isValidId(patientId)
-        && isValidPatient(incoming())
         && incoming().kinesiologistId == existing().kinesiologistId
-        && incoming().healthInsurance == existing().healthInsurance
-        && incoming().createdAt == existing().createdAt
+        && (
+          (!('healthInsurance' in existing()) && !('healthInsurance' in incoming())) ||
+          ('healthInsurance' in existing() && 'healthInsurance' in incoming() && incoming().healthInsurance == existing().healthInsurance)
+        )
+        && (
+          (!('createdAt' in existing()) && !('createdAt' in incoming())) ||
+          ('createdAt' in existing() && 'createdAt' in incoming() && incoming().createdAt == existing().createdAt)
+        )
         && incoming().updatedAt == request.time
+        && isValidPatientUpdate(incoming(), incoming().diff(existing()).affectedKeys())
         && (
           // Action 1: Admin or Kinesiologist clinical dossier update
           (
-            (isPatientOwner(existing()) || isAdmin())
+            (isAdmin() || isPatientOwner(existing()))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'kinesiologistName', 'patientUid', 'patientEmail', 'fullName',
               'documentId', 'birthDate', 'age', 'sex', 'phone', 'weightKg', 'heightCm',
-              'medicalDiagnosis', 'diagnosis', 'affectedArea', 'affectedAreas', 'phase', 'status', 'goals', 'planTotalSessions',
+              'medicalDiagnosis', 'diagnosis', 'affectedArea', 'affectedAreas', 'affectedZoneDetails', 'phase', 'status', 'goals', 'planTotalSessions',
               'weeklyTargetSessions', 'accessCode', 'updatedAt'
             ])
           ) ||

@@ -7,18 +7,18 @@ import type {
   PatientSex,
   PatientStatus,
   RehabPhase,
-  SelectableZoneId,
+  TreatmentZoneDetail,
 } from '../../types/clinical';
 import {
   calculateAdherencePercent,
   calculateAgeFromBirthDate,
   calculateBmi,
   describeEvaSeverity,
+  extractUniqueZoneIdsFromDetails,
   formatClinicalSaveError,
   formatIsoDate,
-  formatTreatmentAreasSummary,
+  formatTreatmentZoneDetailsSummary,
   generateAccessCode,
-  toggleTreatmentZone,
   validatePatientInput,
 } from '../../utils/clinicalMath';
 
@@ -60,7 +60,7 @@ export function PatientDatabase({
   const [phone, setPhone] = useState('');
   const [medicalDiagnosis, setMedicalDiagnosis] = useState('');
   const [diagnosis, setDiagnosis] = useState('');
-  const [selectedZones, setSelectedZones] = useState<SelectableZoneId[]>([]);
+  const [selectedZoneDetails, setSelectedZoneDetails] = useState<TreatmentZoneDetail[]>([]);
   const [phase, setPhase] = useState<RehabPhase>('Subaguda');
   const [status, setStatus] = useState<PatientStatus>('Activo');
   const [planTotalSessions, setPlanTotalSessions] = useState<number>(10);
@@ -111,7 +111,7 @@ export function PatientDatabase({
     setPhone('');
     setMedicalDiagnosis('');
     setDiagnosis('');
-    setSelectedZones([]);
+    setSelectedZoneDetails([]);
     setPhase('Subaguda');
     setStatus('Activo');
     setPlanTotalSessions(10);
@@ -168,10 +168,11 @@ export function PatientDatabase({
         phone: phone.trim(),
         ...(medicalDiagnosis.trim() ? { medicalDiagnosis: medicalDiagnosis.trim() } : {}),
         diagnosis: diagnosis.trim(),
-        ...(selectedZones.length > 0
+        ...(selectedZoneDetails.length > 0
           ? {
-              affectedAreas: selectedZones,
-              affectedArea: formatTreatmentAreasSummary(selectedZones),
+              affectedZoneDetails: selectedZoneDetails,
+              affectedAreas: extractUniqueZoneIdsFromDetails(selectedZoneDetails),
+              affectedArea: formatTreatmentZoneDetailsSummary(selectedZoneDetails),
             }
           : {}),
         phase,
@@ -410,9 +411,9 @@ export function PatientDatabase({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_248px] gap-5 items-start">
-                {/* Left Column: Clinical & Demographic Form Fields */}
-                <div className="space-y-4 min-w-0">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                {/* Clinical & Demographic Form Fields */}
+                <div className="lg:col-span-8 space-y-4 min-w-0">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label htmlFor="np-name" className="block text-xs font-medium text-slate-700 mb-1">
@@ -684,17 +685,14 @@ export function PatientDatabase({
                   </div>
                 </div>
 
-                {/* Right Column: Interactive Multi-Zone Body Silhouette & Sex Selector */}
-                <div className="w-full lg:w-[248px]">
+                {/* Right Column: Interactive 2D Body Silhouette */}
+                <div className="lg:col-span-4 w-full">
                   <InteractiveBodySilhouetteCard
-                    title="Silueta y zonas"
+                    title="Silueta y zonas a tratar"
                     sex={sex}
-                    activeZones={selectedZones}
+                    zoneDetails={selectedZoneDetails}
                     onChangeSex={setSex}
-                    onToggleZone={(zoneId) =>
-                      setSelectedZones((prev) => toggleTreatmentZone(prev, zoneId))
-                    }
-                    onClearZones={() => setSelectedZones([])}
+                    onChangeZoneDetails={setSelectedZoneDetails}
                   />
                 </div>
               </div>

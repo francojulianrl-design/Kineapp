@@ -15,19 +15,26 @@ test('firestore.rules starts with rules_version 2 and default-deny safety net', 
 test('every collection in firebase-blueprint.json has an explicit match block in firestore.rules', () => {
   const requiredSegments = [
     'match /users/{userId}',
+    'match /patientAccessPasses/{passKey}',
+    'match /patientLinks/{linkUid}',
     'match /patients/{patientId}',
     'match /appointments/{appointmentId}',
+    'match /routineTemplates/{templateId}',
     'match /exercises/{exerciseId}',
     'match /evolutions/{evolutionId}',
     'match /evaluations/{evaluationId}',
     'match /bodyCompositions/{recordId}',
+    'match /jumpAssessments/{recordId}',
+    'match /jumpVideos/{videoId}',
+    'match /chunks/{chunkId}',
     'match /workoutLogs/{logId}',
     'match /reminders/{reminderId}',
+    'match /dailyCheckIns/{checkInId}',
   ];
   for (const segment of requiredSegments) {
     assert.ok(rules.includes(segment), `Missing rule block for ${segment}`);
   }
-  assert.equal(Object.keys(blueprint.firestore).length, 9);
+  assert.equal(Object.keys(blueprint.firestore).length, requiredSegments.length);
 });
 
 test('Dirty Dozen security gates are present across rules', () => {

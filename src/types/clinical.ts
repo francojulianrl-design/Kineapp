@@ -53,6 +53,22 @@ export type AnatomicalZoneId =
   | 'tobillo-bilateral'
   | 'pie-bilateral';
 
+export type AnatomicalAspect = 'Anterior' | 'Posterior' | 'Lateral' | 'Medial';
+
+export type AffectedStructureType =
+  | 'Músculo'
+  | 'Articulación'
+  | 'Hueso'
+  | 'Tendón / Ligamento'
+  | 'Mixto';
+
+export interface TreatmentZoneDetail {
+  zoneId: SelectableZoneId;
+  aspect: AnatomicalAspect;
+  structureType?: AffectedStructureType;
+  structures?: string; // Free-text muscles, joints, bones, tendons/ligaments (<= 240 chars)
+}
+
 export interface Patient {
   id: string;
   kinesiologistId: string;
@@ -72,6 +88,7 @@ export interface Patient {
   diagnosis: string;
   affectedArea?: string;
   affectedAreas?: SelectableZoneId[];
+  affectedZoneDetails?: TreatmentZoneDetail[];
   phase: RehabPhase;
   status: PatientStatus;
   goals: string;

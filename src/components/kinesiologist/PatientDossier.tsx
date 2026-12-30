@@ -48,7 +48,7 @@ import type {
   PatientSex,
   PatientStatus,
   RehabPhase,
-  SelectableZoneId,
+  TreatmentZoneDetail,
 } from '../../types/clinical';
 import {
   SESSION_THERAPY_OPTIONS,
@@ -66,12 +66,13 @@ import {
   describeInternalLoadZone,
   describeRpeLevel,
   describeWellnessStatus,
+  extractUniqueZoneIdsFromDetails,
   formatBirthDateDisplayEs,
   formatClinicalSaveError,
   formatIsoDate,
   formatLitersEs,
   formatShortDateEs,
-  formatTreatmentAreasSummary,
+  formatTreatmentZoneDetailsSummary,
   getCheckInForDate,
   getEffectiveRpeForDate,
   getLatestDailyCheckIn,
@@ -80,7 +81,6 @@ import {
   resolveLatestSessionInternalLoad,
   resolvePatientTreatmentZones,
   resolveSyncedPatientDiagnoses,
-  toggleTreatmentZone,
   validateEvolutionInput,
   validateReminderInput,
 } from '../../utils/clinicalMath';
@@ -330,18 +330,12 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
     [patient, evaluations],
   );
 
-  const handleToggleTreatmentZone = (zoneId: SelectableZoneId) => {
-    const nextZones = toggleTreatmentZone(treatmentZones.zoneIds, zoneId);
+  const handleChangeTreatmentZoneDetails = (nextDetails: TreatmentZoneDetail[]) => {
+    const nextAreas = extractUniqueZoneIdsFromDetails(nextDetails);
     void updatePatient(patient.id, {
-      affectedAreas: nextZones,
-      affectedArea: formatTreatmentAreasSummary(nextZones),
-    });
-  };
-
-  const handleClearTreatmentZones = () => {
-    void updatePatient(patient.id, {
-      affectedAreas: [],
-      affectedArea: '',
+      affectedZoneDetails: nextDetails,
+      affectedAreas: nextAreas,
+      affectedArea: formatTreatmentZoneDetailsSummary(nextDetails),
     });
   };
 
@@ -623,10 +617,10 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
           </div>
         )}
 
-        {/* Patient Identity, Demographics & Interactive Anatomical Silhouette */}
+        {/* Patient Identity, Demographics & Interactive 2D Body Silhouette */}
         <div className="p-5 sm:p-6 space-y-5">
-          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_248px] gap-6 items-start">
-            <div className="space-y-5 min-w-0">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+          <div className="xl:col-span-8 space-y-5 min-w-0">
               <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
                 <div className="flex items-start gap-3.5 min-w-[220px] flex-1">
                   <div
@@ -694,9 +688,9 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
               </div>
             </div>
 
-            {/* Structured Clinical Metadata (4x2 balanced grid with read-only Previsión & auto BMI) */}
+            {/* Structured Clinical Metadata (4x2 balanced full-width grid) */}
             <div className="pt-5 border-t border-slate-100 space-y-4">
-            <dl className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4 gap-x-5 gap-y-4">
+            <dl className="grid grid-cols-2 sm:grid-cols-4 gap-x-5 gap-y-4">
               <div>
                 <dt className="text-xs text-slate-500">RUT</dt>
                 <dd className="text-sm font-mono tabular-nums font-medium text-[#18181B] mt-0.5">
@@ -899,19 +893,17 @@ export function PatientDossier({ patient, onBack, onOpenPatientApp }: PatientDos
               </form>
             )}
           </div>
+          </div>
 
-            </div>
-
-            {/* Right Column: Compact Interactive Body Silhouette Synced with Patient App */}
-            <div className="w-full lg:w-[248px]">
-              <InteractiveBodySilhouetteCard
-                sex={patientSex}
-                activeZones={treatmentZones.zoneIds}
-                onChangeSex={(nextSex: PatientSex) => void updatePatient(patient.id, { sex: nextSex })}
-                onToggleZone={handleToggleTreatmentZone}
-                onClearZones={handleClearTreatmentZones}
-              />
-            </div>
+          {/* Right Column: Compact Interactive 2D Body Silhouette */}
+          <div className="xl:col-span-4 w-full">
+            <InteractiveBodySilhouetteCard
+              sex={patientSex}
+              zoneDetails={treatmentZones.zoneDetails}
+              onChangeSex={(nextSex: PatientSex) => void updatePatient(patient.id, { sex: nextSex })}
+              onChangeZoneDetails={handleChangeTreatmentZoneDetails}
+            />
+          </div>
           </div>
 
           {/* Clinical Session Metrics Strip (Full-Width) */}
